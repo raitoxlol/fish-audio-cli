@@ -1,12 +1,13 @@
 import argparse
 import asyncio
-import os
 import sys
+from getpass import getpass
 from pathlib import Path
 
 import httpx
 
 from .api import MODELS, Fish, destination, play, speed
+from .auth import load_key, login, logout
 
 
 def main():
@@ -14,6 +15,9 @@ def main():
         description="Launch Fish Audio Studio, or use a command below."
     )
     sub = parser.add_subparsers(dest="command")
+    sub.add_parser("login", help="Verify an API key and save it to the system keyring")
+    sub.add_parser("status", help="Verify the current Fish Audio sign-in")
+    sub.add_parser("logout", help="Remove the saved API key from this machine")
     say = sub.add_parser("say", help="Generate speech")
     say.add_argument("text", help="Script, or - for stdin")
     say.add_argument("-o", "--output", type=Path)
@@ -28,14 +32,28 @@ def main():
         "file", type=Path
     )
     args = parser.parse_args()
-    api = Fish(os.getenv("FISH_API_KEY", "").strip())
+    api = Fish("" if args.command in ("login", "logout") else load_key())
     if not args.command:
         from .studio import Studio
 
         Studio(api).run()
         return
     try:
-        if args.command == "say":
+        if args.command == "login":
+            key = (
+                getpass("Fish Audio API key: ")
+                if sys.stdin.isatty()
+                else sys.stdin.readline()
+            )
+            print(asyncio.run(login(api, key)))
+        elif args.command == "logout":
+            print(logout(api))
+        elif args.command == "status":
+            if not api.key:
+                parser.exit(1, "Signed out · Run fish-audio login.\n")
+            asyncio.run(api.verify())
+            print("Signed in · Fish Audio verified your API key.")
+        elif args.command == "say":
             text = sys.stdin.read() if args.text == "-" else args.text
             path = asyncio.run(
                 api.speak(

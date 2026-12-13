@@ -1,0 +1,90 @@
+Screen {
+    background: #0b1120;
+    color: #e3f2ff;
+    align: center middle;
+}
+#stage {
+    width: 100%;
+    max-width: 98;
+    height: 100%;
+    align: center middle;
+}
+#logo {
+    width: 100%;
+    height: auto;
+    content-align: center middle;
+    text-align: center;
+    margin-bottom: 1;
+}
+#mast, #feed { display: none; }
+.session #logo { display: none; }
+.session #mast {
+    display: block;
+    height: 4;
+    width: 1fr;
+    margin: 0 2;
+    content-align: left middle;
+    border-bottom: solid #22334c;
+}
+.session #feed {
+    display: block;
+    height: 1fr;
+    width: 1fr;
+    margin: 0 2;
+    scrollbar-size: 1 1;
+    scrollbar-color: #3d6088;
+    scrollbar-background: #111b2f;
+}
+#feed Static {
+    padding: 0 1;
+    margin-top: 1;
+}
+#feed .request {
+    padding: 0 2;
+    border-left: thick #678bcc;
+    background: #121e33;
+}
+#dock { height: auto; width: 1fr; margin: 0 2; }
+#composer {
+    height: 5;
+    background: #16233a;
+    border-left: thick #71efd5;
+    padding: 0 2;
+}
+#composer.secret { border-left: thick #ffca87; }
+#entry { height: 3; }
+#chevron {
+    width: 3;
+    height: 3;
+    content-align: left middle;
+    text-style: bold;
+    color: #71efd5;
+}
+Prompt, Prompt:focus {
+    border: none;
+    background: transparent;
+    color: #f0f6ff;
+    padding: 1 0;
+    width: 1fr;
+    height: 3;
+}
+Prompt>.input--placeholder { color: #97acc9; }
+Prompt>.input--cursor { background: #71efd5; color: #0b1120; }
+#settings { height: 1; padding-left: 3; }
+#keys { height: 2; padding: 1 1 0 1; }
+#palette {
+    height: auto;
+    background: #111b2f;
+    padding: 1;
+    border-left: thick #475e89;
+}
+#activity { height: 1; margin-left: 1; color: #73c6ff; }
+.session #dock { margin: 1 2; }
+.compact #mast { height: 1; border-bottom: none; }
+.compact #composer { height: 3; padding: 0 1; }
+.compact #entry, .compact #chevron, .compact Prompt, .compact Prompt:focus { height: 1; padding: 0; }
+.compact #settings { padding: 0; margin-top: 1; }
+.compact #keys { height: 1; padding: 0; }
+.compact #dock, .compact #feed, .compact #mast { margin: 0 1; }
+.compact #palette { padding: 0; }
+.compact #logo { margin: 0; }

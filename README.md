@@ -1,8 +1,10 @@
 # Fish Audio Studio
 
+![Fish Audio Studio with its pixel whale and speech prompt](docs/studio.png)
+
 A terminal workspace for writing and auditioning speech. Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). Run `uv run fish-audio` from this checkout. For a standalone install, use `uv tool install .`.
 
-1. Open `fish-audio`. Enter `/login`, press Enter, then paste a [Fish Audio API key](https://fish.audio/app/api-keys) into the masked prompt. The key lasts for the session. The TUI and CLI also read `FISH_API_KEY`.
+1. Open `fish-audio`. Enter `/login`, press Enter, then paste a [Fish Audio API key](https://fish.audio/app/api-keys) into the masked prompt. The app verifies the key and remembers it in the system keyring.
 2. Type a line and press Enter. Fish Audio receives the text and generates an MP3 using the default voice and `s3-pro-free`. Other models and transcription may consume API credit. See [Fish Audio's quickstart](https://docs.fish.audio/developer-guide/getting-started/quickstart).
 3. Press Ctrl+P to listen on the machine running the app. Playback uses mpv, ffplay or afplay. Files stay in `./takes` under the launch directory.
 
@@ -17,11 +19,19 @@ Type `/` to browse commands. Use arrows to select, Tab to complete and Enter to 
 | `/format wav` | Choose MP3, WAV or Opus |
 | `/takes`, `/play 2` | List the latest 20 takes or play one by recency |
 | `/transcribe ./meeting.wav` | Upload an audio file to Fish Audio and display the transcript |
-| `/clear` | Clear the screen while keeping session history and files |
+| `/clear` | Return to the whale welcome screen and keep history and files |
+
+## Sign-in
+
+Both the studio and the shell commands use the same key. On Linux, saved sign-in requires `secret-tool` and an unlocked Secret Service keyring. If the keyring is unavailable, the studio keeps the key for this session only. For other systems and headless use, `FISH_API_KEY` takes precedence on launch.
+
+- `fish-audio login` prompts for a key and verifies it with [Fish Audio](https://docs.fish.audio/api-reference/endpoint/apikey/get-self-api-key) before saving. An invalid key leaves the previous login intact.
+- `fish-audio status` checks authentication without requesting speech.
+- `fish-audio logout` or `/logout` removes the saved key locally. To revoke a key, visit [API Keys](https://fish.audio/app/api-keys).
 
 ## Shell commands
 
-With FISH_API_KEY set, run these directly. For multiline scripts, use stdin. The output extension selects the format. Existing files are preserved.
+After sign-in, run these directly. For multiline scripts, use stdin. The output extension selects the format. Existing files are preserved.
 
 ```sh
 fish-audio voices --mine

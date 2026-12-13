@@ -5,17 +5,41 @@ from pathlib import Path
 import httpx
 import pytest
 
+from fish_audio_cli import auth
 from fish_audio_cli.api import Fish
+from fish_audio_cli.brand import logo
 from fish_audio_cli.studio import Studio
 
 pytestmark = pytest.mark.asyncio
 
 
-async def test_workflow(tmp_path, monkeypatch):
+@pytest.fixture(autouse=True)
+def keyring(monkeypatch):
+    # Never access the developer's real desktop or key in tests.
+    store = {}
+
+    def fake(command, *args, value=""):
+        if command == "store":
+            store["key"] = value
+        elif command == "clear":
+            store.clear()
+        else:
+            assert command == "lookup"
+            return store.get("key", "")
+
+    monkeypatch.delenv("FISH_API_KEY", raising=False)
+    monkeypatch.setattr(auth, "_keyring", fake)
+    return store
+
+
+async def test_workflow(tmp_path, monkeypatch, keyring):
     monkeypatch.chdir(tmp_path)
     requests = []
 
     def handle(request):
+        if request.url.path == "/apikey/self":
+            assert request.method == "GET"
+            return httpx.Response(200, json={"_id": "example"})
         requests.append(request)
         if request.url.path == "/model":
             return httpx.Response(
@@ -37,6 +61,8 @@ async def test_workflow(tmp_path, monkeypatch):
         assert app.prompt.password
         await send("sample")
         assert "sample" not in app.history and not app.prompt.password
+        assert keyring == {"key": "sample"}
+        assert auth.load_key() == "sample"
         await send("/speed 1.25")
         await send("/voices --mine")
         assert app.prompt.value == "/voice "
@@ -61,6 +87,8 @@ async def test_workflow(tmp_path, monkeypatch):
         await pilot.press("down", "enter")
         await pilot.pause()
         assert app.fmt == "wav"
+        await send("/logout")
+        assert not keyring and not app.api.key
 
 
 @pytest.mark.parametrize("code,data", [(401, b"error"), (402, b"error"), (200, b"")])
@@ -105,3 +133,92 @@ async def test_asr_and_no_overwrite(tmp_path):
     with pytest.raises(FileExistsError):
         await api.speak("test", None, "s3-pro", 1, audio)
     assert audio.read_bytes() == b"example"
+
+
+@pytest.mark.parametrize("code", [401, 403, 500])
+async def test_failed_login_preserves_previous_key(keyring, code):
+    keyring["key"] = "previous"
+    api = Fish(
+        auth.load_key(),
+        httpx.MockTransport(lambda request: httpx.Response(code, text="invalid")),
+    )
+    with pytest.raises(ValueError) as error:
+        await auth.login(api, "invalid")
+    assert "invalid" not in str(error.value)
+    assert auth.load_key() == api.key == "previous"
+
+
+async def test_session_only_when_keyring_unavailable(monkeypatch):
+    def missing(*args, **kwargs):
+        raise OSError
+
+    monkeypatch.setattr(auth, "_keyring", missing)
+    assert not auth.load_key()
+    api = Fish(
+        "",
+        httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"_id": "example"})
+        ),
+    )
+    result = await auth.login(api, "sample", session_fallback=True)
+    assert "session only" in result and api.key == "sample"
+    assert "session" in auth.logout(api) and not api.key
+    monkeypatch.setenv("FISH_API_KEY", "override")
+    assert auth.load_key() == "override"
+
+
+async def test_login_privacy(keyring):
+    app = Studio(Fish(""))
+    async with app.run_test() as pilot:
+        app.fill("/login")
+        await pilot.press("enter")
+        await pilot.pause()
+        app.fill("private-value")
+        await pilot.pause()
+        assert app.prompt.password and not app.options
+        assert "private-value" not in app.export_screenshot()
+        await pilot.press("escape", "up")
+        assert not app.prompt.value and not app.prompt.password and not app.history
+        app.fill("/login private-value")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert not app.history and not keyring
+        assert "private-value" not in app.export_screenshot()
+
+
+async def test_layout_and_palette():
+    app = Studio(Fish("sample"))
+    async with app.run_test(size=(100, 30)) as pilot:
+        for width, height in [(80, 24), (64, 23), (48, 16), (32, 10), (100, 30)]:
+            await pilot.resize_terminal(width, height)
+            await pilot.pause()
+            for node in [
+                app.prompt,
+                app.query_one("#keys"),
+                app.query_one("#settings"),
+                app.query_one("#logo"),
+            ]:
+                assert node.region.bottom <= height and node.region.right <= width
+                assert node.region.height > 0 and node.region.y >= 0
+            await pilot.press("/", "up")
+            assert app.options[app.selected][0] == "/quit"
+            assert app.query_one("#palette").region.bottom <= app.prompt.region.y
+            assert app.query_one("#keys").region.bottom <= height
+            await pilot.press("escape")
+        app.fill("/speed 1.2")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.query_one("#mast").display and not app.query_one("#logo").display
+        app.fill("/clear")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.query_one("#logo").display and not app.query_one("#mast").display
+        assert app.rate == 1.2
+
+
+async def test_blink_does_not_shift_logo():
+    open_eyes = logo(80, 16).plain
+    blink = logo(80, 16, blink=True).plain
+    assert blink != open_eyes
+    assert [len(line) for line in open_eyes.splitlines()] == [80] * 11
+    assert [len(line) for line in blink.splitlines()] == [80] * 11

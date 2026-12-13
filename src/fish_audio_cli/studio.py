@@ -6,12 +6,15 @@ import httpx
 from rich.text import Text
 from textual import events, on
 from textual.app import App, ComposeResult
-from textual.containers import Horizontal, VerticalScroll
-from textual.widgets import Input, LoadingIndicator, Static
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.widgets import Input, Static
 from textual.worker import Worker
 
 from .api import FORMATS, MODELS, destination, play, speed
+from .auth import login, logout
+from .brand import GOLD, ICE, MINT, MUTED, logo, shortcuts, small_logo, voice_settings
 
+PLACEHOLDER = "What should we say?"
 COMMANDS = {
     "/voices": "Search by title or --mine",
     "/voice": "Pick a result by number, ID or default",
@@ -21,7 +24,8 @@ COMMANDS = {
     "/play": "Play latest take or /play 2",
     "/takes": "List saved audio in ./takes",
     "/transcribe": "Send a local audio file to Fish Audio",
-    "/login": "Enter a session API key",
+    "/login": "Sign in with an API key",
+    "/logout": "Remove the saved API key",
     "/clear": "Clear the screen",
     "/quit": "Exit studio",
 }
@@ -39,21 +43,7 @@ class Prompt(Input):
 
 class Studio(App):
     ENABLE_COMMAND_PALETTE = False
-    CSS = """
-    Screen { background: #101419; color: #e4e8eb; padding: 0 2; }
-    #brand { height: 3; content-align: left middle; border-bottom: solid #2a343e; }
-    #feed { height: 1fr; scrollbar-size: 1 1; }
-    #feed Static { padding: 0 1; margin-top: 1; }
-    #welcome { text-align: center; padding-top: 1; }
-    #palette { background: #192129; height: auto; max-height: 40%; padding: 0 1; }
-    #settings { color: #94dacf; height: 1; }
-    #box { height: 3; background: #1a242c; border-left: thick #68e3cc; }
-    #box Static { width: 4; content-align: center middle; height: 3; color: #68e3cc; }
-    Prompt, Prompt:focus { border: none; background: transparent; padding: 1 0; width: 1fr; height: 3; }
-    Prompt>.input--placeholder { color: #889aa9; }
-    #keys { color: #8fa2b2; height: 2; padding-top: 0; }
-    LoadingIndicator { height: 1; color: #68e3cc; background: transparent; }
-    """
+    CSS_PATH = "studio.tcss"
     BINDINGS: ClassVar = [
         ("escape", "cancel", "Cancel"),
         ("ctrl+p", "replay", "Play"),
@@ -67,7 +57,7 @@ class Studio(App):
         self.api = api
         self.model = MODELS[0]
         self.voice = None
-        self.label = "Default"
+        self.label = "Default voice"
         self.rate = 1
         self.fmt = "mp3"
         self.results = []
@@ -78,59 +68,117 @@ class Studio(App):
         self.selected = 0
         self.job = None
         self.prompt = Prompt(
-            placeholder="Write a line to speak, or type / for commands…",
+            placeholder=PLACEHOLDER,
             select_on_focus=False,
         )
 
     def compose(self) -> ComposeResult:
-        yield Static(
-            "[bold #68e3cc]  ≋ [/][bold] Fish Audio[/]   [#899cab]／  Studio[/]",
-            id="brand",
-        )
-        with VerticalScroll(id="feed", can_focus=False):
-            yield Static(
-                "[#68e3cc]▁▂▃▂▅▇▄▂▅▃▁  [bold]><(((°>[/]  ▁▃▅▂▄▇▅▂▃▂▁[/]\n\n[bold]What should we say?[/]\n\n[#a9bbc9]/voices   Find a voice     /speed   Set the pace[/]\n[#a9bbc9]/takes    Saved audio      /play    Listen back[/]"
-                + (
-                    "\n\n[#efbf80]/login   Add a Fish Audio API key to start[/]"
-                    if not self.api.key
-                    else ""
-                ),
-                id="welcome",
-            )
-        yield LoadingIndicator()
-        yield Static(id="palette")
-        yield Static(id="settings", markup=False)
-        with Horizontal(id="box"):
-            yield Static("❯")
-            yield self.prompt
-        yield Static(id="keys")
+        with Vertical(id="stage"):
+            yield Static(id="logo")
+            yield Static(id="mast")
+            yield VerticalScroll(id="feed", can_focus=False)
+            with Vertical(id="dock"):
+                yield Static(id="palette")
+                yield Static(id="activity")
+                with Vertical(id="composer"):
+                    with Horizontal(id="entry"):
+                        yield Static("❯", id="chevron")
+                        yield self.prompt
+                    yield Static(id="settings")
+                yield Static(id="keys")
 
     def on_mount(self):
-        self.query_one(LoadingIndicator).display = False
+        self.query_one("#activity").display = False
         self.prompt.focus()
-        self.status()
+        self.resize_studio()
         self.menu()
+        if self.animation_level == "full":
+            self.set_interval(5.5, self.blink)
+
+    def blink(self):
+        if self.query_one("#logo").display and self.size.height >= 16:
+            self.draw_logo(blink=True)
+            self.set_timer(0.16, self.draw_logo)
+
+    def on_resize(self):
+        if self.is_mounted and self.query("#stage"):
+            self.call_after_refresh(self.resize_studio)
+
+    def resize_studio(self):
+        self.screen.set_class(self.size.height < 18 or self.size.width < 54, "compact")
+        self.draw_logo()
+        self.query_one("#mast", Static).update(
+            Text("≋  Fish Audio", style=f"bold {MINT}")
+            if self.compact
+            else small_logo()
+        )
+        self.draw_menu()
+
+    def draw_logo(self, blink=False):
+        height = self.size.height - (4 if self.compact else 8)
+        self.query_one("#logo", Static).update(
+            logo(self.size.width, height, blink=blink)
+        )
+
+    @property
+    def compact(self):
+        return self.screen.has_class("compact")
+
+    @property
+    def dock_width(self):
+        return min(98, self.size.width) - (2 if self.compact else 4)
 
     def status(self):
-        self.query_one("#settings", Static).update(
-            f" {self.label[:22]}  ·  {self.model}  ·  {self.rate:g}×  ·  {self.fmt.upper()}"
-        )
-        hint = (
-            "esc cancel"
-            if self.job or self.prompt.password
-            else "↵ submit   ↑ history   ^P play   ^Q quit"
-        )
-        if self.options and not self.job and not self.prompt.password:
-            hint = "↑↓ select   tab complete   ↵ run   esc dismiss"
+        width = self.dock_width
+        secret = self.prompt.password
+        self.query_one("#composer").set_class(secret, "secret")
+        self.query_one("#chevron", Static).update("◆" if secret else "❯")
+        if secret:
+            settings = Text("fish.audio/app/api-keys", style=GOLD)
+            if width >= 62:
+                settings.append("   ·   Saves to system keyring", style=MUTED)
+        else:
+            available = width - (3 if self.compact else 8)
+            settings = voice_settings(
+                self.label, self.model, self.rate, self.fmt, available
+            )
+        self.query_one("#settings", Static).update(settings)
+        if self.job or secret:
+            hints = [("esc", "cancel")]
+        elif self.options:
+            hints = [
+                ("↑↓", "select"),
+                ("tab", "complete"),
+                ("enter", "run"),
+                ("esc", "close"),
+            ]
+        else:
+            hints = [
+                ("/", "commands"),
+                ("↑", "history"),
+                ("ctrl+p", "play"),
+                ("ctrl+q", "quit"),
+            ]
+        auth = Text()
+        if not secret and not self.options and not self.job:
+            if self.api.key:
+                auth.append("● ", style=MINT).append("Signed in", style=MUTED)
+            else:
+                auth.append("/login", style=GOLD)
+                if width > 52:
+                    auth.append(" sign in", style=MUTED)
+        if self.options and not self.job:
+            auth.append(f"{self.selected + 1}/{len(self.options)}", style=MUTED)
         self.query_one("#keys", Static).update(
-            " " + hint + ("   ·   /login" if not self.api.key else "")
+            shortcuts(hints, auth, width - (0 if self.compact else 2))
         )
 
-    def log_line(self, message, color="#a8bbca"):
-        feed = self.query_one("#feed")
-        for widget in feed.query("#welcome"):
-            widget.display = False
-        feed.mount(Static(Text(message, style=color)))
+    def log_line(self, message, color=MUTED, *, request=False):
+        self.screen.add_class("session")
+        feed = self.query_one("#feed", VerticalScroll)
+        feed.mount(
+            Static(Text(message, style=color), classes="request" if request else "")
+        )
         feed.scroll_end(animate=False)
 
     @on(Input.Changed)
@@ -172,19 +220,28 @@ class Studio(App):
     def draw_menu(self):
         palette = self.query_one("#palette", Static)
         palette.display = bool(self.options)
-        lines = Text()
-        start = max(0, self.selected - 2)
-        for i, (cmd, desc) in enumerate(
-            self.options[start : start + min(5, max(1, self.size.height // 3))], start
-        ):
-            if i > start:
-                lines.append("\n")
-            lines.append(
-                ("› " if self.selected == i else "  ")
-                + f"{cmd:16} {desc}"[: max(1, self.size.width - 9)],
-                style="bold #68e3cc" if i == self.selected else "#a3b4c4",
-            )
-        palette.update(lines)
+        # Keep the prompt visible when the list grows in a short terminal.
+        rows = min(
+            6, max(1, self.size.height - (7 if self.compact else 15)), len(self.options)
+        )
+        needed = rows + (4 if self.compact else 10) + 11
+        self.query_one("#logo").display = not self.screen.has_class("session") and (
+            not self.options or self.size.height >= needed
+        )
+        start = min(max(0, self.selected - rows // 2), len(self.options) - rows)
+        width = self.dock_width - (1 if self.compact else 3)
+        lines = []
+        for i in range(start, start + rows):
+            cmd, desc = self.options[i]
+            selected = i == self.selected
+            line = Text(" › " if selected else "   ", style=MINT)
+            line.append(f"{cmd:20}", style=f"bold {MINT}" if selected else ICE)
+            line.append(desc, style=ICE if selected else MUTED)
+            line.truncate(max(1, width), overflow="ellipsis", pad=True)
+            if selected:
+                line.stylize("on #213953")
+            lines.append(line)
+        palette.update(Text("\n").join(lines))
         self.status()
 
     def navigate(self, key):
@@ -223,7 +280,7 @@ class Studio(App):
         else:
             self.fill("")
             self.prompt.password = False
-            self.prompt.placeholder = "Write a line to speak, or type / for commands…"
+            self.prompt.placeholder = PLACEHOLDER
             self.index = len(self.history)
             self.status()
 
@@ -242,39 +299,56 @@ class Studio(App):
             if not line.isascii() or any(c.isspace() for c in line):
                 self.log_line("Invalid key format.", "#efbf80")
                 return
-            self.api.key = line
             self.action_cancel()
-            self.log_line("Key set for this session.", "#68e3cc")
+            self.start("/login", key=line)
             return
         if self.options and (
             self.selected
             or self.prompt.value.endswith(" ")
             or (line not in COMMANDS and " " not in line)
         ):
-            line = self.options[self.selected][0]
+            choice = self.options[self.selected][0]
+            if choice == "/logout" and line != choice:
+                self.fill(choice)
+                return
+            line = choice
         self.fill("")
         self.index = len(self.history)
         if line == "/login":
             self.prompt.password = True
-            self.prompt.placeholder = (
-                "Paste key from fish.audio/app/api-keys · session only"
-            )
+            self.prompt.placeholder = "Paste your Fish Audio API key"
             self.status()
             return
-        if line.startswith("/login "):
+        if line.split(maxsplit=1)[0] == "/login":
             self.log_line("Type /login alone, then enter the key in the masked prompt.")
             return
         self.history.append(line)
         self.index = len(self.history)
         self.start(line)
 
-    def start(self, line):
-        self.job = self.run_worker(self.execute(line))
-        self.query_one(LoadingIndicator).display = True
+    def start(self, line, *, key=None):
+        self.job = self.run_worker(
+            self.execute(line, key), name="studio", description="Fish Audio"
+        )
+        activity = self.query_one("#activity", Static)
+        activity.display = True
+        activity.update(
+            "▂▅▇▃▆▂   "
+            + {
+                "/voices": "Looking up voices…",
+                "/login": "Verifying API key…",
+                "/logout": "Signing out…",
+                "/play": "Playing audio…",
+                "/transcribe": "Transcribing…",
+            }.get(line.partition(" ")[0], "Generating speech…")
+        )
         self.status()
 
-    async def execute(self, line):
+    async def execute(self, line, key):
         try:
+            if key is not None:
+                self.log_line(await login(self.api, key, session_fallback=True), MINT)
+                return
             await self.dispatch(line)
         except asyncio.CancelledError:
             self.log_line("Cancelled.")
@@ -284,8 +358,7 @@ class Studio(App):
     def on_worker_state_changed(self, event: Worker.StateChanged):
         if event.worker is self.job and self.job.is_finished:
             self.job = None
-            self.query_one(LoadingIndicator).display = False
-            self.status()
+            self.query_one("#activity").display = False
             self.menu()
 
     async def dispatch(self, line):
@@ -296,8 +369,12 @@ class Studio(App):
             return
         if cmd == "/clear":
             await self.query_one("#feed").remove_children()
+            self.screen.remove_class("session")
             return
-        self.log_line("❯  " + line, "bold #e4e8eb")
+        self.log_line(line, ICE, request=True)
+        if cmd == "/logout" and not arg:
+            self.log_line(await asyncio.to_thread(logout, self.api), MINT)
+            return
         if cmd == "/voices":
             self.results = await self.api.voices(arg)
             self.log_line(
@@ -312,7 +389,7 @@ class Studio(App):
             return
         if cmd == "/voice" and arg:
             if arg == "default":
-                self.voice, self.label = None, "Default"
+                self.voice, self.label = None, "Default voice"
             elif arg.isdigit() and len(arg) < 4:
                 if not 1 <= int(arg) <= len(self.results):
                     raise ValueError("Choose a number from /voices.")

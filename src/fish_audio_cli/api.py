@@ -64,6 +64,20 @@ class Fish:
             f"Fish Audio · {response.status_code} · {str(message or response.reason_phrase)[:300].replace(self.key, '***')}"
         )
 
+    async def verify(self):
+        async with self.client() as client:
+            response = await client.get("/apikey/self", timeout=15)
+            if response.status_code in (401, 403):
+                raise ValueError(
+                    "Fish Audio rejected this key. Check fish.audio/app/api-keys."
+                )
+            if response.status_code != 200:
+                raise ValueError(
+                    f"Could not verify the key · HTTP {response.status_code}"
+                )
+            if not response.json().get("_id"):
+                raise ValueError("Unexpected reply while checking the key.")
+
     async def voices(self, query):
         params = {"page_size": 8}
         if query == "--mine":
