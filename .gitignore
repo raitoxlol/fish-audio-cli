@@ -13,3 +13,7 @@ dist/
 .build/
 .next/
 .DS_Store
+
+takes/
+.pytest_cache/
+.ruff_cache/
