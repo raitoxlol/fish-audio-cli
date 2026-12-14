@@ -3,7 +3,6 @@ from pathlib import Path
 from typing import ClassVar
 
 import httpx
-from rich.style import Style
 from rich.text import Text
 from textual import events, on
 from textual.app import App, ComposeResult
@@ -26,7 +25,7 @@ COMMANDS = {
     "/format": "mp3, wav or opus",
     "/play": "Play latest take or /play 2",
     "/autoplay": "Play new takes automatically · on or off",
-    "/output": "auto, local or browser",
+    "/output": "auto, local or mac",
     "/takes": "List saved audio in ./takes",
     "/transcribe": "Send a local audio file to Fish Audio",
     "/whale": "Open the full-screen whale camera",
@@ -103,17 +102,10 @@ class Studio(App):
         self.resize_studio()
         self.menu()
 
-    async def on_unmount(self):
-        await self.output.close()
-
     async def play_take(self, path):
-        self.query_one("#activity", Static).update("▂▅▇▃▆▂   Preparing playback…")
-
         def notify(message):
-            if message.startswith("http://"):
-                self.log_line(message, Style(color=MINT, underline=True, link=message))
-            else:
-                self.log_line(message, MINT)
+            self.query_one("#activity", Static).update(message)
+            self.log_line(message, MINT)
 
         await self.output.send(path, notify)
 
@@ -236,7 +228,7 @@ class Studio(App):
                 ("/model", MODELS),
                 ("/format", FORMATS),
                 ("/autoplay", ("on", "off")),
-                ("/output", ("auto", "local", "browser")),
+                ("/output", ("auto", "local", "mac")),
                 (
                     "/voice",
                     [str(i + 1) for i in range(len(self.results))] + ["default"],
@@ -421,13 +413,11 @@ class Studio(App):
             self.autoplay = arg == "on"
             self.log_line("Autoplay " + arg, MINT)
             return
-        if cmd == "/output" and arg in ("auto", "local", "browser"):
-            await self.output.close()
+        if cmd == "/output" and arg in ("auto", "local", "mac"):
             self.output.mode = arg
             self.log_line("Output · " + arg, MINT)
             return
         if cmd == "/logout" and not arg:
-            await self.output.close()
             self.log_line(await asyncio.to_thread(logout, self.api), MINT)
             return
         if cmd == "/voices":

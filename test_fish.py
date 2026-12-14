@@ -31,6 +31,7 @@ def keyring(monkeypatch):
             return store.get("key", "")
 
     monkeypatch.delenv("FISH_API_KEY", raising=False)
+    monkeypatch.setattr(playback, "mac_host", lambda: None)
     monkeypatch.setattr(auth, "_keyring", fake)
     return store
 
@@ -292,36 +293,38 @@ async def test_logo_silhouette():
     assert splits == [1, 1, 1, 2, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2]
 
 
-async def test_dummy_output_streams_selected_take_only(tmp_path, monkeypatch):
+async def test_dummy_output_fails_instead_of_silence(tmp_path, monkeypatch):
     monkeypatch.setattr(playback.shutil, "which", lambda name: name)
     monkeypatch.setattr(playback, "_read", lambda *args: "auto_null")
-    assert not playback.local_available()
-    assert playback.listener_address() == "127.0.0.1"
-    voice = tmp_path / "example.mp3"
-    voice.write_bytes(b"ID3audio")
-    player = playback.Output()
-    notices = []
-    try:
-        await player.send(voice, notices.append)
-        url = player.listener.url
-        assert url in notices and url.startswith("http://127.0.0.1:")
-        async with httpx.AsyncClient(base_url=url, trust_env=False) as client:
-            assert "<audio" in (await client.get("")).text
-            assert (await client.get("current")).json() == 1
-            response = await client.get("take/1", headers={"Range": "bytes=0-2"})
-            assert response.status_code == 206 and response.content == b"ID3"
-            assert response.headers["Content-Range"] == "bytes 0-2/8"
-            assert (await client.get("example.mp3")).status_code == 404
-            assert (await client.post("ended/1")).status_code == 204
-            assert player.listener.ended.is_set()
-            await player.send(voice, notices.append)
-            assert player.listener.url == url
-            assert (await client.get("take/1")).status_code == 404
-            assert (await client.get("take/2")).content == voice.read_bytes()
-            assert not player.listener.ended.is_set()
-    finally:
-        await player.close()
-    assert not player.listener.content and not player.listener.url
+    with pytest.raises(ValueError, match="No audio output"):
+        await playback.Output().send(tmp_path / "take.mp3", lambda msg: None)
+
+
+async def test_ssh_audio_goes_only_to_configured_mac(tmp_path, monkeypatch):
+    monkeypatch.setattr(playback, "mac_host", lambda: "my-mac")
+    monkeypatch.setattr(playback, "_read", lambda *args: "hostname 192.0.2.1")
+    monkeypatch.setattr(playback, "local_available", lambda: False)
+    path = tmp_path / "this take.mp3"
+    path.write_bytes(b"sample audio")
+    calls = []
+
+    async def fake_run(*args, source):
+        assert args[0] == "ssh" and args[-2] == "my-mac"
+        assert "afplay" in args[-1] and str(path) not in args[-1]
+        calls.append(source.read())
+
+    monkeypatch.setattr(playback, "_run", fake_run)
+    output = playback.Output()
+    monkeypatch.setenv("SSH_CONNECTION", "192.0.2.1 10000 192.0.2.2 22")
+    await output.send(path, lambda msg: None)
+    assert calls == [b"sample audio"]
+    monkeypatch.setenv("SSH_CONNECTION", "192.0.2.3 10000 192.0.2.2 22")
+    with pytest.raises(ValueError, match="No audio output"):
+        await output.send(path, lambda msg: None)
+    assert len(calls) == 1
+    output.mode = "mac"
+    await output.send(path, lambda msg: None)
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize(

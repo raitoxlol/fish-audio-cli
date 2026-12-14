@@ -10,11 +10,11 @@ A terminal workspace for writing and auditioning speech. Requires Python 3.11+ a
 
 ## Playback over SSH
 
-When the host only has Dummy Output, the studio prints a private listening link. Open it on your phone or computer on the same Tailscale network. Tap Play if the browser asks, then leave the tab open. The next take replaces the current one and plays in the same tab. Use `/play` to get the link again.
+The studio and `fish-audio say` autoplay by default. If you SSH into the host from a paired Mac, the app sends the audio back over SSH and runs macOS `afplay`. It removes the temporary recording after playback. The API key stays on the host. MP3 and WAV play directly. Opus requires ffmpeg on the host.
 
-Anyone with the link and network access can hear the selected take and subsequent playback in this session. The listener serves only the current audio buffer and the player. Change output, log out or quit to close the link. Without Tailscale the listener binds to loopback, which can be reached through SSH local port forwarding.
+To pair a Mac, set `mac_host = "my-mac"` in `~/.config/fish-audio-cli/playback.toml` on the host. The SSH alias must already work without prompts and have a numeric HostName matching the Mac's incoming SSH address. When the address doesn't match, automatic playback uses the host's local audio output via mpv, ffplay or afplay. A dummy sink reports an error.
 
-With an available audio output, the app plays locally via mpv, ffplay or afplay. Use `/output browser` to listen on a different device or `/output local` to force playback on the host. Use `/autoplay off` to save silently and `/autoplay on` to resume.
+Use `/output mac` to explicitly play through the paired Mac from another session, `/output local` for host audio, or `/output auto` for automatic routing. Use `/autoplay off` to save silently and `/autoplay on` to resume.
 
 ## Whale camera
 
@@ -37,7 +37,7 @@ Type `/` to browse commands. Use arrows to select, Tab to complete and Enter to 
 | `/format wav` | Choose MP3, WAV or Opus |
 | `/takes`, `/play 2` | List the latest 20 takes or play one by recency |
 | `/autoplay off` | Disable automatic playback for this session |
-| `/output auto` | Choose auto, local or browser playback |
+| `/output auto` | Choose auto, local or Mac playback |
 | `/transcribe ./meeting.wav` | Upload an audio file to Fish Audio and display the transcript |
 | `/clear` | Return to the whale welcome screen and keep history and files |
 
@@ -51,7 +51,7 @@ Both the studio and the shell commands use the same key. On Linux, saved sign-in
 
 ## Shell commands
 
-After sign-in, run these directly. For multiline scripts, use stdin. The output extension selects the format. Existing files are preserved. The shell commands `say` and `play` use a one-time player when no audio output is available. Open the link within two minutes. For scripts use `--no-play` to exit after saving.
+After sign-in, run these directly. For multiline scripts, use stdin. The output extension selects the format. Existing files are preserved. For scripts use `--no-play` to exit after saving.
 
 ```sh
 fish-audio voices --mine
