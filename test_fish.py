@@ -1,12 +1,13 @@
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 import httpx
 import numpy as np
 import pytest
 
-from fish_audio_cli import auth
+from fish_audio_cli import auth, main, playback
 from fish_audio_cli.api import Fish
 from fish_audio_cli.ocean import render
 from fish_audio_cli.scene import Cinema, WhaleView
@@ -37,6 +38,13 @@ def keyring(monkeypatch):
 async def test_workflow(tmp_path, monkeypatch, keyring):
     monkeypatch.chdir(tmp_path)
     requests = []
+    played = []
+
+    async def local_play(path):
+        played.append(path)
+
+    monkeypatch.setattr(playback, "local_available", lambda: True)
+    monkeypatch.setattr(playback, "play", local_play)
 
     def handle(request):
         if request.url.path == "/apikey/self":
@@ -89,6 +97,13 @@ async def test_workflow(tmp_path, monkeypatch, keyring):
         await pilot.press("down", "enter")
         await pilot.pause()
         assert app.fmt == "wav"
+        assert played == list(Path("takes").glob("*.mp3"))
+        await send("/autoplay off")
+        await send("save only")
+        assert len(played) == 1
+        await pilot.press("ctrl+p")
+        await pilot.pause()
+        assert len(played) == 2 and played[-1].suffix == ".wav"
         await send("/logout")
         assert not keyring and not app.api.key
 
@@ -275,3 +290,55 @@ async def test_logo_silhouette():
         for x in starts
     ]
     assert splits == [1, 1, 1, 2, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2]
+
+
+async def test_dummy_output_streams_selected_take_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(playback.shutil, "which", lambda name: name)
+    monkeypatch.setattr(playback, "_read", lambda *args: "auto_null")
+    assert not playback.local_available()
+    assert playback.listener_address() == "127.0.0.1"
+    voice = tmp_path / "example.mp3"
+    voice.write_bytes(b"ID3audio")
+    player = playback.Output()
+    notices = []
+    try:
+        await player.send(voice, notices.append)
+        url = player.listener.url
+        assert url in notices and url.startswith("http://127.0.0.1:")
+        async with httpx.AsyncClient(base_url=url, trust_env=False) as client:
+            assert "<audio" in (await client.get("")).text
+            assert (await client.get("current")).json() == 1
+            response = await client.get("take/1", headers={"Range": "bytes=0-2"})
+            assert response.status_code == 206 and response.content == b"ID3"
+            assert response.headers["Content-Range"] == "bytes 0-2/8"
+            assert (await client.get("example.mp3")).status_code == 404
+            assert (await client.post("ended/1")).status_code == 204
+            assert player.listener.ended.is_set()
+            await player.send(voice, notices.append)
+            assert player.listener.url == url
+            assert (await client.get("take/1")).status_code == 404
+            assert (await client.get("take/2")).content == voice.read_bytes()
+            assert not player.listener.ended.is_set()
+    finally:
+        await player.close()
+    assert not player.listener.content and not player.listener.url
+
+
+@pytest.mark.parametrize(
+    "option,expected", [([], True), (["--no-play"], False), (["--play"], True)]
+)
+async def test_shell_autoplay(monkeypatch, tmp_path, option, expected):
+    calls = []
+    path = tmp_path / "clip.mp3"
+
+    async def speak(*args):
+        return path
+
+    async def played(file):
+        calls.append(file)
+
+    monkeypatch.setattr(Fish, "speak", speak)
+    monkeypatch.setattr(playback, "play_once", played)
+    monkeypatch.setattr(sys, "argv", ["fish-audio", "say", "hello", *option])
+    await asyncio.to_thread(main)
+    assert calls == ([path] if expected else [])

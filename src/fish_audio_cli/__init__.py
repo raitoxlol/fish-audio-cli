@@ -6,7 +6,7 @@ from pathlib import Path
 
 import httpx
 
-from .api import MODELS, Fish, destination, play, speed
+from .api import MODELS, Fish, destination, speed
 from .auth import load_key, login, logout
 
 
@@ -24,7 +24,15 @@ def main():
     say.add_argument("--voice")
     say.add_argument("--model", choices=MODELS, default=MODELS[0])
     say.add_argument("--speed", type=speed, default=1)
-    say.add_argument("--play", action="store_true")
+    say.add_argument(
+        "--play",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Play speech after saving (default on)",
+    )
+    sub.add_parser("play", help="Play a saved recording").add_argument(
+        "file", type=Path
+    )
     voices = sub.add_parser("voices", help="Find voices")
     voices.add_argument("query", nargs="?", default="")
     voices.add_argument("--mine", action="store_true")
@@ -53,6 +61,10 @@ def main():
                 parser.exit(1, "Signed out · Run fish-audio login.\n")
             asyncio.run(api.verify())
             print("Signed in · Fish Audio verified your API key.")
+        elif args.command == "play":
+            from .playback import play_once
+
+            asyncio.run(play_once(args.file))
         elif args.command == "say":
             text = sys.stdin.read() if args.text == "-" else args.text
             path = asyncio.run(
@@ -66,7 +78,9 @@ def main():
             )
             print(path, flush=True)
             if args.play:
-                asyncio.run(play(path))
+                from .playback import play_once
+
+                asyncio.run(play_once(path))
         elif args.command == "voices":
             for identifier, title in asyncio.run(
                 api.voices("--mine" if args.mine else args.query)

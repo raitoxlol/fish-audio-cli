@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import ClassVar
 
 import httpx
+from rich.style import Style
 from rich.text import Text
 from textual import events, on
 from textual.app import App, ComposeResult
@@ -10,9 +11,10 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Input, Static
 from textual.worker import Worker
 
-from .api import FORMATS, MODELS, destination, play, speed
+from .api import FORMATS, MODELS, destination, speed
 from .auth import login, logout
 from .brand import GOLD, ICE, MINT, MUTED, shortcuts, small_logo, voice_settings
+from .playback import Output
 from .scene import Cinema, WhaleView
 
 PLACEHOLDER = "What should we say?"
@@ -23,6 +25,8 @@ COMMANDS = {
     "/speed": "Speaking rate · 0.5 to 2",
     "/format": "mp3, wav or opus",
     "/play": "Play latest take or /play 2",
+    "/autoplay": "Play new takes automatically · on or off",
+    "/output": "auto, local or browser",
     "/takes": "List saved audio in ./takes",
     "/transcribe": "Send a local audio file to Fish Audio",
     "/whale": "Open the full-screen whale camera",
@@ -59,6 +63,8 @@ class Studio(App):
     def __init__(self, api):
         super().__init__()
         self.api = api
+        self.autoplay = True
+        self.output = Output()
         self.model = MODELS[0]
         self.voice = None
         self.label = "Default voice"
@@ -96,6 +102,20 @@ class Studio(App):
         self.prompt.focus()
         self.resize_studio()
         self.menu()
+
+    async def on_unmount(self):
+        await self.output.close()
+
+    async def play_take(self, path):
+        self.query_one("#activity", Static).update("▂▅▇▃▆▂   Preparing playback…")
+
+        def notify(message):
+            if message.startswith("http://"):
+                self.log_line(message, Style(color=MINT, underline=True, link=message))
+            else:
+                self.log_line(message, MINT)
+
+        await self.output.send(path, notify)
 
     def action_motion(self):
         view = self.screen.query_one(WhaleView)
@@ -215,6 +235,8 @@ class Studio(App):
             for cmd, choices in [
                 ("/model", MODELS),
                 ("/format", FORMATS),
+                ("/autoplay", ("on", "off")),
+                ("/output", ("auto", "local", "browser")),
                 (
                     "/voice",
                     [str(i + 1) for i in range(len(self.results))] + ["default"],
@@ -395,7 +417,17 @@ class Studio(App):
             self.screen.remove_class("session")
             return
         self.log_line(line, ICE, request=True)
+        if cmd == "/autoplay" and arg in ("on", "off"):
+            self.autoplay = arg == "on"
+            self.log_line("Autoplay " + arg, MINT)
+            return
+        if cmd == "/output" and arg in ("auto", "local", "browser"):
+            await self.output.close()
+            self.output.mode = arg
+            self.log_line("Output · " + arg, MINT)
+            return
         if cmd == "/logout" and not arg:
+            await self.output.close()
             self.log_line(await asyncio.to_thread(logout, self.api), MINT)
             return
         if cmd == "/voices":
@@ -444,14 +476,17 @@ class Studio(App):
             n = int(arg or "1")
             if not 1 <= n <= len(files):
                 raise ValueError("Choose a number from /takes.")
-            self.log_line("▶  " + files[n - 1].name)
-            await play(files[n - 1])
+            self.log_line(files[n - 1].name)
+            await self.play_take(files[n - 1])
             return
         elif cmd == "/transcribe" and arg:
             self.log_line(await self.api.transcribe(Path(arg).expanduser()), "#68e3cc")
             return
         elif line.startswith("/"):
-            if cmd in ("/model", "/format", "/voice") and not arg:
+            if (
+                cmd in ("/model", "/format", "/voice", "/autoplay", "/output")
+                and not arg
+            ):
                 self.fill(cmd + " ")
             self.log_line(COMMANDS.get(cmd, "Unknown command. Type / to browse."))
             return
@@ -460,9 +495,11 @@ class Studio(App):
                 line, self.voice, self.model, self.rate, destination(self.fmt)
             )
             self.log_line(
-                f"✓  {path}  ·  {path.stat().st_size / 1024:.1f} KB  ·  ^P play",
+                f"✓  {path}  ·  {path.stat().st_size / 1024:.1f} KB  ·  ^P replay",
                 "#68e3cc",
             )
+            if self.autoplay:
+                await self.play_take(path)
             return
         self.log_line(
             f"✓  {self.label}  ·  {self.model}  ·  {self.rate:g}×  ·  {self.fmt}",
