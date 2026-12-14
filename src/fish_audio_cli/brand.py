@@ -2,54 +2,42 @@
 
 from rich.text import Text
 
+from .ocean import LOWER, UPPER
+
 MINT = "#71efd5"
 SKY = "#73c6ff"
 ICE = "#e3f2ff"
 MUTED = "#96aac4"
 GOLD = "#ffca87"
 
-# Two pixels per cell keep the aspect ratio close to square.
-SEA = {
-    "s": GOLD,
-    "w": "#c5fbff",
-    "a": "#6fe2ef",
-    "b": "#51b5ff",
-    "c": "#5983ed",
-    "d": "#505cc2",
-    "e": "#373f94",
-    "k": "#111935",
-    "p": "#ff9eab",
-    "m": "#90cded",
-}
-
-
-def _blocks(top: str, bottom: str, colors: dict[str, str]) -> Text:
-    line = Text()
-    for a, b in zip(top, bottom, strict=True):
-        upper, lower = colors.get(a), colors.get(b)
-        if upper and lower == upper:
-            line.append("█", style=upper)
-        elif upper and lower:
-            line.append("▀", style=f"{upper} on {lower}")
-        elif upper:
-            line.append("▀", style=upper)
-        elif lower:
-            line.append("▄", style=lower)
-        else:
-            line.append(" ")
-    return line
-
 
 def small_logo() -> Text:
-    return Text("\n").join(
-        [
-            _blocks("  a a      ", "   a       ", SEA),
-            _blocks(" aabbb  a a", "abkbbbb  bc", SEA).append(
-                "  Fish Audio", style=f"bold {ICE}"
-            ),
-            _blocks("bbbpbbccc  ", " wwwwdc    ", SEA),
-        ]
-    )
+    """A three-row version of the waveform for the session header."""
+    lines = [Text() for _ in range(3)]
+    for column in sorted({x for x, _, _ in UPPER}):
+        for row, line in enumerate(lines):
+            pixels = []
+            for y in (188 + row * 54, 215 + row * 54):
+                tone = next(
+                    (
+                        color
+                        for bars, color in ((UPPER, ICE), (LOWER, MUTED))
+                        for x, a, b in bars
+                        if x == column and a - 8 <= y <= b + 8
+                    ),
+                    None,
+                )
+                pixels.append(tone)
+            top, bottom = pixels
+            if top and bottom:
+                line.append("▀", style=f"{top} on {bottom}")
+            elif top or bottom:
+                line.append("▀" if top else "▄", style=top or bottom)
+            else:
+                line.append(" ")
+            line.append(" ")
+    lines[1].append("  Fish Audio", style=f"bold {ICE}")
+    return Text("\n").join(lines)
 
 
 def voice_settings(label: str, model: str, rate: float, fmt: str, width: int) -> Text:

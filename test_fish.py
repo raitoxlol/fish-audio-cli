@@ -259,4 +259,19 @@ async def test_three_dimensional_orbit():
         water = np.all(image == [11, 17, 32], axis=2)
         assert water[0].all() and water[-1].all()
         assert water[:, 0].all() and water[:, -1].all()
-        assert (~water).sum() > 220
+        # The planar mark turns edge-on, collapsing the 14 columns into one.
+        assert (~water).sum() > 220 * abs(np.cos(yaw))
+        assert (~water).any(axis=1).sum() > 10
+
+
+async def test_logo_silhouette():
+    image = render(156, 68, 0, 0, 0)
+    mask = np.any(image != [11, 17, 32], axis=2)
+    starts = np.flatnonzero(np.diff(mask.any(axis=0).astype(int), prepend=0) == 1)
+    assert len(starts) == 14
+    # The fourth bar splits at the tail. Six more split along the underside.
+    splits = [
+        np.count_nonzero(np.diff(mask[:, x + 2].astype(int), prepend=0) == 1)
+        for x in starts
+    ]
+    assert splits == [1, 1, 1, 2, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2]

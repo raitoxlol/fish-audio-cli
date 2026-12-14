@@ -15,8 +15,8 @@ from textual.screen import ModalScreen
 from textual.strip import Strip
 from textual.widget import Widget
 
-from .brand import ICE, MINT, MUTED, SKY
-from .ocean import ORBIT_SECONDS, render
+from .brand import ICE, MUTED
+from .ocean import ORBIT_SECONDS, WATER, render
 
 BACKGROUND = "#0b1120"
 CANVAS = Style(bgcolor=BACKGROUND)
@@ -64,7 +64,7 @@ def strips(width, rows, t, yaw, pitch):
     # Quantize only after antialiasing. Index zero means open water.
     r, g, b = (image.astype(np.uint16) >> 3).transpose(2, 0, 1)
     codes = (r << 10) | (g << 5) | b
-    codes[(image == [11, 17, 32]).all(axis=2)] = 0
+    codes[(image == WATER).all(axis=2)] = 0
     dust = _plankton(width, rows, t, yaw)
     lines = []
     pixels = codes.tolist()
@@ -102,13 +102,6 @@ def _caption(width, cinema, paused):
                 Style(color=ICE, bold=True, bgcolor=BACKGROUND),
             )
         ]
-        if width >= 46:
-            segments.insert(
-                0, Segment("▁▂▅▃▇▅▂▁   ", Style(color=MINT, bgcolor=BACKGROUND))
-            )
-            segments.append(
-                Segment("   ▁▂▅▇▃▅▂▁", Style(color=SKY, bgcolor=BACKGROUND))
-            )
     return next(
         iter(
             Strip.align(
@@ -128,6 +121,7 @@ class WhaleView(Widget):
         super().__init__(**kwargs)
         self.cinema = cinema
         self.elapsed = 0.0
+        self.orbit = 0.0
         self.yaw_offset = 0.0
         self.tilt = 0.0
         self.paused = False
@@ -145,6 +139,7 @@ class WhaleView(Widget):
         self.elapsed = other.elapsed
         self.paused = other.paused
         self.tilt = other.tilt
+        self.orbit = other.orbit
         self.yaw_offset = other.yaw_offset
         self.draw()
 
@@ -158,7 +153,10 @@ class WhaleView(Widget):
             or self.size.height < 5
         ):
             return
-        self.elapsed += min(0.15, dt)
+        dt = min(0.15, dt)
+        self.elapsed += dt
+        if self.cinema:
+            self.orbit += dt * tau / ORBIT_SECONDS
         self.draw()
 
     def draw(self):
@@ -170,8 +168,8 @@ class WhaleView(Widget):
         self.lines = []
         if rows >= 4 and w >= 18:
             phase = self.elapsed * tau / ORBIT_SECONDS
-            yaw = 0.47 + phase - 0.19 * sin(2 * phase) + self.yaw_offset
-            pitch = 0.16 + 0.10 * cos(2 * phase) - 0.26 * sin(phase) + self.tilt
+            yaw = 0.62 * sin(phase) + self.yaw_offset + self.orbit
+            pitch = 0.16 * cos(phase) + self.tilt
             self.lines = strips(w, rows, self.elapsed, yaw, pitch)
         self.lines.append(_caption(w, self.cinema, self.paused))
         self.lines = list(
@@ -210,6 +208,12 @@ class Cinema(ModalScreen):
         view = self.query_one(WhaleView)
         if event.key in ("escape", "f2"):
             self.home.match_camera(view)
+            # Resume the welcome pan facing forward after a full-screen orbit.
+            if not view.paused:
+                self.home.orbit = 0.0
+                self.home.yaw_offset = 0.0
+                self.home.tilt = 0.0
+                self.home.draw()
             self.dismiss()
             event.stop()
             return

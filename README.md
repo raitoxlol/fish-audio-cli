@@ -10,11 +10,11 @@ A terminal workspace for writing and auditioning speech. Requires Python 3.11+ a
 
 ## Whale camera
 
-A full orbit takes 26 seconds. The whale is rendered locally in the terminal using Unicode half blocks. Use a true-color terminal for the gradients. The camera works without an API key or GPU.
+The welcome screen pans across a 3D rendering of the [Fish Audio](https://fish.audio/) waveform logo. Full-screen mode orbits the mark every 16 seconds. Both views render locally using Unicode half blocks. Use a true-color terminal for the gradients. The camera works without an API key or GPU.
 
 - **F2** or `/whale` opens the full-screen view. The draft stays in the studio.
 - **← / →** orbit the whale. **↑ / ↓** tilt the camera. **Space** pauses or resumes motion. You can still steer while paused.
-- **Esc** or **F2** returns to the studio at the current angle. **F3** pauses or resumes motion from the welcome screen.
+- **Esc** or **F2** returns to the studio. Pause first to keep your chosen angle. **F3** pauses or resumes motion from the welcome screen.
 
 ## Studio commands
 
