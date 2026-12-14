@@ -11,12 +11,11 @@ Screen {
 }
 #logo {
     width: 100%;
-    height: auto;
-    content-align: center middle;
-    text-align: center;
+    height: 1;
     margin-bottom: 1;
 }
 #mast, #feed { display: none; }
+Cinema WhaleView { width: 100%; height: 100%; }
 .session #logo { display: none; }
 .session #mast {
     display: block;

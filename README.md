@@ -1,12 +1,22 @@
 # Fish Audio Studio
 
-![Fish Audio Studio with its pixel whale and speech prompt](docs/studio.png)
+![Fish Audio Studio with its 3D whale and speech prompt](docs/studio.png)
 
 A terminal workspace for writing and auditioning speech. Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). Run `uv run fish-audio` from this checkout. For a standalone install, use `uv tool install .`.
 
 1. Open `fish-audio`. Enter `/login`, press Enter, then paste a [Fish Audio API key](https://fish.audio/app/api-keys) into the masked prompt. The app verifies the key and remembers it in the system keyring.
 2. Type a line and press Enter. Fish Audio receives the text and generates an MP3 using the default voice and `s3-pro-free`. Other models and transcription may consume API credit. See [Fish Audio's quickstart](https://docs.fish.audio/developer-guide/getting-started/quickstart).
 3. Press Ctrl+P to listen on the machine running the app. Playback uses mpv, ffplay or afplay. Files stay in `./takes` under the launch directory.
+
+## Whale camera
+
+A full orbit takes 26 seconds. The whale is rendered locally in the terminal using Unicode half blocks. Use a true-color terminal for the gradients. The camera works without an API key or GPU.
+
+- **F2** or `/whale` opens the full-screen view. The draft stays in the studio.
+- **← / →** orbit the whale. **↑ / ↓** tilt the camera. **Space** pauses or resumes motion. You can still steer while paused.
+- **Esc** or **F2** returns to the studio at the current angle. **F3** pauses or resumes motion from the welcome screen.
+
+## Studio commands
 
 Type `/` to browse commands. Use arrows to select, Tab to complete and Enter to run. Outside the menu, arrows recall session history. Page Up and Page Down scroll, Esc cancels or clears the prompt, and Ctrl+Q quits.
 

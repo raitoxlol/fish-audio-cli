@@ -3,11 +3,13 @@ import json
 from pathlib import Path
 
 import httpx
+import numpy as np
 import pytest
 
 from fish_audio_cli import auth
 from fish_audio_cli.api import Fish
-from fish_audio_cli.brand import logo
+from fish_audio_cli.ocean import render
+from fish_audio_cli.scene import Cinema, WhaleView
 from fish_audio_cli.studio import Studio
 
 pytestmark = pytest.mark.asyncio
@@ -216,9 +218,45 @@ async def test_layout_and_palette():
         assert app.rate == 1.2
 
 
-async def test_blink_does_not_shift_logo():
-    open_eyes = logo(80, 16).plain
-    blink = logo(80, 16, blink=True).plain
-    assert blink != open_eyes
-    assert [len(line) for line in open_eyes.splitlines()] == [80] * 11
-    assert [len(line) for line in blink.splitlines()] == [80] * 11
+async def test_camera_keeps_draft_and_restores_layout():
+    app = Studio(Fish(""))
+    async with app.run_test(size=(90, 29)) as pilot:
+        app.fill("a line in progress")
+        await pilot.pause()
+        home = app.query_one("#logo", WhaleView)
+        assert home.elapsed > 0
+        await pilot.press("f2", "space")
+        assert isinstance(app.screen, Cinema)
+        view = app.screen.query_one(WhaleView)
+        assert view.paused
+        t = view.elapsed
+        await pilot.press("right", "up")
+        assert view.yaw_offset > 0 and view.tilt > 0 and t == view.elapsed
+        await pilot.resize_terminal(45, 16)
+        await pilot.pause()
+        assert len(view.lines) == 16
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.prompt.has_focus and app.prompt.value == "a line in progress"
+        assert app.compact and home.paused
+        assert home.yaw_offset == view.yaw_offset and home.tilt == view.tilt
+        await pilot.press("f3")
+        assert not home.paused
+        app.fill("/whale")
+        await pilot.press("enter")
+        assert isinstance(app.screen, Cinema)
+        await pilot.press("f2")
+        assert not isinstance(app.screen, Cinema)
+
+
+async def test_three_dimensional_orbit():
+    front = render(80, 32, 0, 0)
+    assert not np.array_equal(front, render(80, 32, 1, 0))
+    assert not np.array_equal(front, render(80, 32, 0, np.pi / 2))
+    for i, yaw in enumerate(np.linspace(0, 2 * np.pi, 18)):
+        image = render(96, 42, i * 0.46, float(yaw), 0.45 * np.sin(yaw))
+        assert image.shape == (42, 96, 3)
+        water = np.all(image == [11, 17, 32], axis=2)
+        assert water[0].all() and water[-1].all()
+        assert water[:, 0].all() and water[:, -1].all()
+        assert (~water).sum() > 220

@@ -2,7 +2,11 @@
 name = "fish-audio-cli"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["textual>=5,<10", "httpx>=0.28,<1"]
+dependencies = [
+    "textual>=5,<10",
+    "httpx>=0.28,<1",
+    "numpy>=2.2,<3",
+]
 
 [project.scripts]
 fish-audio = "fish_audio_cli:main"

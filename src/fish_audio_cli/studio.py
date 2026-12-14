@@ -12,7 +12,8 @@ from textual.worker import Worker
 
 from .api import FORMATS, MODELS, destination, play, speed
 from .auth import login, logout
-from .brand import GOLD, ICE, MINT, MUTED, logo, shortcuts, small_logo, voice_settings
+from .brand import GOLD, ICE, MINT, MUTED, shortcuts, small_logo, voice_settings
+from .scene import Cinema, WhaleView
 
 PLACEHOLDER = "What should we say?"
 COMMANDS = {
@@ -24,6 +25,7 @@ COMMANDS = {
     "/play": "Play latest take or /play 2",
     "/takes": "List saved audio in ./takes",
     "/transcribe": "Send a local audio file to Fish Audio",
+    "/whale": "Open the full-screen whale camera",
     "/login": "Sign in with an API key",
     "/logout": "Remove the saved API key",
     "/clear": "Clear the screen",
@@ -46,6 +48,8 @@ class Studio(App):
     CSS_PATH = "studio.tcss"
     BINDINGS: ClassVar = [
         ("escape", "cancel", "Cancel"),
+        ("f2", "whale", "Whale camera"),
+        ("f3", "motion", "Pause or resume whale"),
         ("ctrl+p", "replay", "Play"),
         ("ctrl+q", "quit", "Quit"),
         ("pageup", "older", "Older"),
@@ -74,7 +78,7 @@ class Studio(App):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="stage"):
-            yield Static(id="logo")
+            yield WhaleView(id="logo")
             yield Static(id="mast")
             yield VerticalScroll(id="feed", can_focus=False)
             with Vertical(id="dock"):
@@ -92,33 +96,44 @@ class Studio(App):
         self.prompt.focus()
         self.resize_studio()
         self.menu()
-        if self.animation_level == "full":
-            self.set_interval(5.5, self.blink)
 
-    def blink(self):
-        if self.query_one("#logo").display and self.size.height >= 16:
-            self.draw_logo(blink=True)
-            self.set_timer(0.16, self.draw_logo)
+    def action_motion(self):
+        view = self.screen.query_one(WhaleView)
+        view.paused = not view.paused
+        view.draw()
+
+    def action_whale(self):
+        if (
+            not isinstance(self.screen, Cinema)
+            and not self.prompt.password
+            and not self.job
+        ):
+            self.push_screen(
+                Cinema(self.query_one("#logo", WhaleView)), self.camera_closed
+            )
+
+    def camera_closed(self, _result):
+        self.resize_studio()
+        self.prompt.focus()
 
     def on_resize(self):
-        if self.is_mounted and self.query("#stage"):
+        if (
+            self.is_mounted
+            and not isinstance(self.screen, Cinema)
+            and self.query("#stage")
+        ):
             self.call_after_refresh(self.resize_studio)
 
     def resize_studio(self):
         self.screen.set_class(self.size.height < 18 or self.size.width < 54, "compact")
-        self.draw_logo()
+        height = self.size.height - (4 if self.compact else 8)
+        self.query_one("#logo").styles.height = max(1, min(height, 29))
         self.query_one("#mast", Static).update(
             Text("≋  Fish Audio", style=f"bold {MINT}")
             if self.compact
             else small_logo()
         )
         self.draw_menu()
-
-    def draw_logo(self, blink=False):
-        height = self.size.height - (4 if self.compact else 8)
-        self.query_one("#logo", Static).update(
-            logo(self.size.width, height, blink=blink)
-        )
 
     @property
     def compact(self):
@@ -155,6 +170,7 @@ class Studio(App):
         else:
             hints = [
                 ("/", "commands"),
+                ("f2", "whale"),
                 ("↑", "history"),
                 ("ctrl+p", "play"),
                 ("ctrl+q", "quit"),
@@ -224,7 +240,7 @@ class Studio(App):
         rows = min(
             6, max(1, self.size.height - (7 if self.compact else 15)), len(self.options)
         )
-        needed = rows + (4 if self.compact else 10) + 11
+        needed = rows + (4 if self.compact else 10) + 29
         self.query_one("#logo").display = not self.screen.has_class("session") and (
             not self.options or self.size.height >= needed
         )
@@ -285,7 +301,11 @@ class Studio(App):
             self.status()
 
     def action_replay(self):
-        if not self.job and not self.prompt.password:
+        if (
+            not self.job
+            and not self.prompt.password
+            and not isinstance(self.screen, Cinema)
+        ):
             self.start("/play")
 
     @on(Input.Submitted)
@@ -314,6 +334,9 @@ class Studio(App):
             line = choice
         self.fill("")
         self.index = len(self.history)
+        if line == "/whale":
+            self.action_whale()
+            return
         if line == "/login":
             self.prompt.password = True
             self.prompt.placeholder = "Paste your Fish Audio API key"
