@@ -175,6 +175,9 @@ class Library(ModalScreen):
             queue = [self.takes[self.index]]
             if self.pin is not None and self.pin != self.index:
                 queue.insert(0, self.takes[self.pin])
+            # Dismissal and the playback worker run on separate event queues.
+            # Avoid flashing the welcome screen between the library and player.
+            self.app.delay_update()
             self.dismiss(("play", queue))
         elif key in ("escape", "ctrl+t"):
             self.dismiss()

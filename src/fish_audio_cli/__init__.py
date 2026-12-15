@@ -61,7 +61,7 @@ def main():
     if not args.command:
         from .studio import Studio
 
-        Studio(api).run()
+        Studio(api).launch()
         return
     try:
         if args.command == "login":

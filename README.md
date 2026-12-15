@@ -59,7 +59,7 @@ Use `/output mac` to explicitly play through the paired Mac from another session
 
 The welcome screen pans across a 3D rendering of the [Fish Audio](https://fish.audio/) waveform logo. Full-screen mode orbits the mark every 16 seconds. The default Sharp finish uses fractional Unicode blocks to keep the edges in focus. Small views use Braille dots to preserve the spaces between strokes. The camera works without an API key or GPU.
 
-- **F2** or `/whale` opens the full-screen view. During playback the logo lights up in response to the recorded voice. **Ctrl+P** plays the latest take or stops playback. The draft stays in the studio.
+- **F2** or `/whale` opens the full-screen view. During playback the logo lights up in response to the recorded voice. **Ctrl+P** stops or replays the current take, including an older recording selected in the library. On a fresh launch it plays the newest file. The draft stays in the studio.
 - **← / →** orbit the whale. **↑ / ↓** tilt the camera. **Space** pauses or resumes motion. You can still steer while paused.
 - **Esc** or **F2** returns to the studio while audio continues. Pause first to keep your chosen angle. **F3** pauses or resumes motion from the welcome screen.
 

@@ -71,6 +71,34 @@ async def submit(pilot, line):
     assert pilot.app.job is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX terminal output")
+@pytest.mark.parametrize("tty", [True, False])
+def test_startup_sync_ends_on_first_frame_or_failed_launch(studio, monkeypatch, tty):
+    app, _, _ = studio
+    output = io.StringIO()
+    monkeypatch.setattr(output, "isatty", lambda: tty)
+    monkeypatch.setattr(sys, "stderr", output)
+    start = "\033[?2026h" if tty else ""
+    complete = start + ("\033[?2026l" if tty else "")
+
+    def ready():
+        assert output.getvalue() == start
+        app.on_ready()
+        assert output.getvalue() == complete
+
+    monkeypatch.setattr(app, "run", ready)
+    app.launch()
+    assert output.getvalue() == complete
+
+    def failed():
+        raise RuntimeError("startup failure")
+
+    monkeypatch.setattr(app, "run", failed)
+    with pytest.raises(RuntimeError, match="startup failure"):
+        app.launch()
+    assert output.getvalue() == complete * 2
+
+
 @pytest.mark.asyncio
 async def test_engine_shortcuts_and_repeat(studio):
     app, requests, played = studio
@@ -575,6 +603,66 @@ async def test_exact_model_names_and_retake_shortcut(studio):
 
 
 @pytest.mark.asyncio
+async def test_replay_follows_the_selected_saved_take_after_restart(studio):
+    app, requests, played = studio
+    older, latest = (
+        Path(f"takes/take-20261215-200000-{number:06}-{model}.wav")
+        for number, model in enumerate(("s3-pro", "drama-3"))
+    )
+    older.parent.mkdir()
+    for path in (older, latest):
+        path.write_bytes(tone())
+    async with app.run_test(size=(126, 31)) as pilot:
+        await pilot.press("ctrl+t", "down", "enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert played == [older]
+        await pilot.press("ctrl+o", "down", "down", "enter", "ctrl+p")
+        await app.workers.wait_for_complete()
+        assert app.model == "drama-3"
+        assert played == [older, older]
+        await pilot.press("f2", "ctrl+p")
+        await app.workers.wait_for_complete()
+        assert played == [older] * 3 and not requests
+        assert app.current_take.model == "s3-pro"
+
+
+@pytest.mark.asyncio
+async def test_feed_paints_the_latest_take_in_full_on_every_frame(studio, monkeypatch):
+    app, _, _ = studio
+    async with app.run_test(size=(126, 31)) as pilot:
+        feed = app.query_one("#feed")
+        frames = []
+
+        def observe():
+            if feed.display and feed.region and isinstance(feed.children[-1], TakeCard):
+                card = feed.children[-1]
+                lines = [card.render_line(y).text for y in range(card.size.height)]
+                frames.append(
+                    (
+                        card.take.text,
+                        card.region.bottom - feed.region.bottom,
+                        [line.strip() for line in lines if line.strip()],
+                    )
+                )
+
+        monkeypatch.setattr(app, "post_display_hook", observe)
+        scripts = ("First take", "Second take", "Third take")
+        for script in scripts:
+            await submit(pilot, script)
+        assert {frame[0] for frame in frames} == set(scripts)
+        await submit(pilot, "/clear")
+        await pilot.press("ctrl+t", "down", "enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert frames[-1][0] == "Second take"
+        for script, offset, lines in frames:
+            assert offset == 0, (script, offset, lines)
+            assert lines[1] == script
+            assert lines[-1].startswith(("Rendering", "Playing", "✓"))
+
+
+@pytest.mark.asyncio
 async def test_picker_during_render_and_playback_keeps_active_take_stable(
     studio, monkeypatch
 ):
@@ -602,7 +690,7 @@ async def test_picker_during_render_and_playback_keeps_active_take_stable(
         await pilot.pause()
         card = app.active_card
         original_geometry = (app.monitor.region, card.region)
-        assert card.generating and "Rendering" in card.content.plain
+        assert card.generating and "Rendering" in card.render().plain
         app.fill("Next draft")
         await pilot.press("ctrl+o", "down")
         assert app.options[app.selected][0] == "/model s3-pro"
@@ -612,7 +700,7 @@ async def test_picker_during_render_and_playback_keeps_active_take_stable(
         send_audio.set()
         await asyncio.wait_for(playing.wait(), 3)
         await pilot.pause()
-        assert "Playing" in card.content.plain and card.take.model == "s3-pro-free"
+        assert "Playing" in card.render().plain and card.take.model == "s3-pro-free"
         assert (app.monitor.region, card.region) == original_geometry
         await pilot.press("ctrl+o", "down", "escape")
         assert app.model == "s3-pro" and app.active_card is card

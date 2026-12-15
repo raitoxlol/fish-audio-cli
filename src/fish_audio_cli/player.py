@@ -99,17 +99,11 @@ class TakeCard(Static):
         self.started = monotonic()
         self.route = ""
 
-    def on_mount(self):
-        self.draw()
-
-    def on_resize(self):
-        self.draw()
-
     def playing(self, route: str):
         self.started = monotonic()
         self.generating = False
         self.route = route
-        self.draw()
+        self.refresh()
 
     @property
     def elapsed(self):
@@ -126,11 +120,11 @@ class TakeCard(Static):
             for end in range(now - 39, now + 1, 3)
         )
 
-    def draw(self):
+    def render(self) -> Text:
+        # Layout may introduce a scrollbar in this very frame. Use the actual
+        # content width at paint time so the clock never wraps over the script.
         compact = self.app.compact
-        width = self.content_size.width or max(
-            1, self.app.dock_width - (3 if compact else 5)
-        )
+        width = max(1, self.content_size.width)
         colors = self.app.look.colors
         take = self.take
         wave = None if self.generating else take.waveform
@@ -174,4 +168,4 @@ class TakeCard(Static):
             status = Text("✓  ", style=MINT).append(str(take.path), style=MUTED)
         status.truncate(width, overflow="ellipsis")
         lines.append(status)
-        self.update(Text("\n").join(lines), layout=False)
+        return Text("\n").join(lines)

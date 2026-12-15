@@ -1,6 +1,7 @@
 """Keyboard-first Fish Audio studio."""
 
 import asyncio
+import sys
 from pathlib import Path
 from typing import ClassVar
 
@@ -81,6 +82,16 @@ class Prompt(Input):
             super()._on_paste(event)
 
 
+class TakeFeed(VerticalScroll):
+    """Anchor only once the feed has a viewport to scroll within."""
+
+    def on_show(self):
+        self.anchor()
+
+    def on_hide(self):
+        self.anchor(False)
+
+
 class Studio(App):
     TITLE = "Fish Audio Studio"
     ENABLE_COMMAND_PALETTE = False
@@ -135,15 +146,36 @@ class Studio(App):
         self.job = None
         self.session: dict[Path, Take] = {}
         self.take_count = 0
+        self.current_take: Take | None = None
         self.script = ""
         self.active_card = None
         self.prompt = Prompt(placeholder=PLACEHOLDER, select_on_focus=False)
+        self.startup_terminal = None
+
+    def launch(self):
+        # Textual starts synchronizing paints after it enters the alternate
+        # screen. Include that switch in the first frame on supporting TTYs.
+        if sys.platform != "win32" and sys.stderr.isatty():
+            self.startup_terminal = sys.stderr
+            print("\033[?2026h", end="", file=self.startup_terminal, flush=True)
+        try:
+            self.run()
+        finally:
+            self.finish_startup()
+
+    def on_ready(self):
+        self.finish_startup()
+
+    def finish_startup(self):
+        if self.startup_terminal is not None:
+            print("\033[?2026l", end="", file=self.startup_terminal, flush=True)
+            self.startup_terminal = None
 
     def compose(self) -> ComposeResult:
         with Vertical(id="stage"):
             yield WhaleView(id="logo", look=self.look)
             yield Static(id="mast")
-            with VerticalScroll(id="feed", can_focus=False):
+            with TakeFeed(id="feed", can_focus=False):
                 yield WhaleView(id="monitor", monitor=True, look=self.look)
             with Vertical(id="dock"):
                 yield Static(id="palette")
@@ -161,7 +193,6 @@ class Studio(App):
         self.monitor = self.workbench.query_one("#monitor", WhaleView)
         self.saved_takes()
         self.workbench.query_one("#activity").display = False
-        self.workbench.query_one("#feed").anchor()
         self.prompt.focus()
         self.resize_studio()
         self.menu()
@@ -171,7 +202,7 @@ class Studio(App):
 
     def tick(self):
         if self.active_card and self.active_card.is_mounted:
-            self.active_card.draw()
+            self.active_card.refresh()
             if isinstance(self.screen, Cinema):
                 self.screen.track(self.active_card)
             else:
@@ -245,7 +276,7 @@ class Studio(App):
         )
         self.draw_menu()
         for card in self.query(TakeCard):
-            card.draw()
+            card.refresh()
 
     @property
     def compact(self):
@@ -487,7 +518,9 @@ class Studio(App):
         if self.active_card and self.active_card.route:
             self.job.cancel()
         elif self.ready or (isinstance(self.screen, Cinema) and not self.job):
-            self.start("/play")
+            self.start(
+                "/play", queue=[self.current_take] if self.current_take else None
+            )
 
     @property
     def picking_model(self):
@@ -701,9 +734,10 @@ class Studio(App):
                 self.session[take.path] = take
                 self.take_count += 1
                 self.status()
-                await take.analyze()
-                if not self.autoplay:
-                    return
+            self.current_take = take
+            await take.analyze()
+            if card.generating and not self.autoplay:
+                return
             await self.output.send(take.path, card.playing)
         finally:
             self.timer.pause()
@@ -729,7 +763,6 @@ class Studio(App):
             await self.run_card(last)
             return
         for index, take in enumerate(takes):
-            await take.analyze()
             card = TakeCard(take, badge="AB"[index] if len(takes) == 2 else "")
             self.present(card)
             await self.run_card(card)
