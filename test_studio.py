@@ -13,9 +13,10 @@ import numpy as np
 import pytest
 from textual import events
 
-from fish_audio_cli import main, takes
+from fish_audio_cli import main, playback, takes
 from fish_audio_cli.api import Fish
 from fish_audio_cli.appearance import Appearance
+from fish_audio_cli.guide import Guide
 from fish_audio_cli.library import Editor, Library
 from fish_audio_cli.player import TakeCard, timestamp, waveform
 from fish_audio_cli.preferences import (
@@ -69,6 +70,10 @@ async def submit(pilot, line):
     await pilot.app.workers.wait_for_complete()
     await pilot.pause()
     assert pilot.app.job is None
+
+
+def displayed_text(widget):
+    return "\n".join(widget.render_line(y).text for y in range(widget.size.height))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX terminal output")
@@ -265,6 +270,218 @@ async def test_optional_decoder_missing_still_plays(studio, monkeypatch):
         await pilot.pause()
         assert len(played) == 2 and len(requests) == 1
         assert len(app.query(TakeCard)) == 1
+
+
+@pytest.mark.asyncio
+async def test_quick_guide_is_responsive_and_previews_without_changing_output(
+    studio, monkeypatch
+):
+    app, requests, played = studio
+    app.api.key = ""
+    monkeypatch.setattr(playback, "local_available", lambda: True)
+    monkeypatch.setattr(playback, "mac_host", lambda: None)
+    stopped = asyncio.Event()
+
+    async def preview(self, path, notify):
+        assert self.mode == "local" and path.is_file()
+        played.append(path)
+        notify("Playing")
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(playback.Output, "send", preview)
+    async with app.run_test() as pilot:
+        app.fill("Watch the waves.")
+        await pilot.press("f1")
+        guide = app.screen
+        assert isinstance(guide, Guide)
+        for width, height in ((32, 10), (48, 16), (64, 20), (80, 24), (110, 32)):
+            await pilot.resize_terminal(width, height)
+            panel = guide.query_one("#guide")
+            assert 0 <= panel.region.y < panel.region.bottom <= height
+            assert 0 <= panel.region.x < panel.region.right <= width
+            assert "esc" in displayed_text(panel)
+        await pilot.press("right", "t")
+        for _ in range(50):
+            if guide.wave:
+                break
+            await pilot.pause(0.02)
+        assert guide.wave and guide.testing and guide.mode == "local"
+        assert len(played) == 1 and app.output.mode == "auto"
+        await pilot.press("right")
+        await asyncio.wait_for(stopped.wait(), 1)
+        assert not guide.testing and not played[0].exists()
+        assert "pair a Mac" in guide.detail
+        await pilot.press("escape")
+        assert app.prompt.value == "Watch the waves." and app.output.mode == "auto"
+        await pilot.press("f1", "right", "enter")
+        assert app.output.mode == "local"
+        await pilot.press("f1", "l")
+        assert app.prompt.password
+        await pilot.press("escape")
+        assert app.prompt.value == "Watch the waves." and not requests
+        await submit(pilot, "/help")
+        assert isinstance(app.screen, Guide)
+        await pilot.press("f1")
+        assert app.screen is app.workbench
+
+
+@pytest.mark.asyncio
+async def test_library_switches_live_audio_in_place_without_overlap(
+    studio, monkeypatch
+):
+    app, requests, played = studio
+    folder = Path("takes")
+    folder.mkdir()
+    paths = [
+        folder / f"take-20261215-20440{n}-000000-{model}.wav"
+        for n, model in ((2, "s3-pro"), (1, "drama-3"))
+    ]
+    for path in paths:
+        path.write_bytes(tone())
+    app.api.key = ""
+    active = []
+    changes = asyncio.Queue()
+
+    async def expect(action, index):
+        assert await asyncio.wait_for(changes.get(), 3) == (action, paths[index])
+
+    async def preview(path, notify):
+        assert not active
+        active.append(path)
+        played.append(path)
+        notify("Playing")
+        changes.put_nowait(("start", path))
+        try:
+            await asyncio.Future()
+        finally:
+            # A real player can take time to stop and drain its pipes.
+            await asyncio.sleep(0.08)
+            active.remove(path)
+            changes.put_nowait(("stop", path))
+
+    monkeypatch.setattr(app.output, "send", preview)
+    async with app.run_test() as pilot:
+        app.fill("Keep this line.")
+        await pilot.press("ctrl+t", "p")
+        await expect("start", 0)
+        library = app.screen
+        assert isinstance(library, Library) and active == [paths[0]]
+        assert library.takes[0].title == "2026-12-15   20:44:02"
+        await pilot.press("p", "space", "a")
+        await expect("stop", 0)
+        await expect("start", 0)
+        await pilot.press("b")
+        await expect("stop", 0)
+        await expect("start", 1)
+        await pilot.press("a")
+        await expect("stop", 1)
+        await expect("start", 0)
+        assert active == [paths[0]]
+        assert played == [paths[0], paths[0], paths[1], paths[0]]
+        assert library.index == 1 and library.pin == library.listening == 0
+        await pilot.press("ctrl+p")
+        await expect("stop", 0)
+        assert not active and library.listener is None
+        await pilot.press("b")
+        await expect("start", 1)
+        await pilot.press("escape")
+        await expect("stop", 1)
+        await pilot.pause()
+        assert not active and app.current_take.path == paths[1]
+        assert app.screen is app.workbench and app.prompt.value == "Keep this line."
+        assert not requests and not app.query(TakeCard)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session", [False, True])
+async def test_library_to_player_first_paint_covers_the_modal(
+    studio, monkeypatch, session
+):
+    from textual._compositor import LayoutUpdate
+
+    app, _, played = studio
+    folder = Path("takes")
+    folder.mkdir()
+    clip = folder / "take-20261215-204401-000000-drama-3.wav"
+    clip.write_bytes(tone())
+    async with app.run_test(size=(126, 31)) as pilot:
+        if session:
+            await submit(pilot, "First take")
+        await pilot.press("ctrl+t")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        displays = []
+        display = app._display
+
+        def observe(screen, renderable):
+            if (
+                screen is app.workbench
+                and renderable is not None
+                and not app._batch_count
+            ):
+                displays.append((type(renderable), screen.query_one("#feed").display))
+            return display(screen, renderable)
+
+        monkeypatch.setattr(app, "_display", observe)
+        if session:
+            await pilot.press("down")
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause(0.14)
+        assert played[-1] == clip
+        assert displays and displays[0] == (LayoutUpdate, True)
+
+
+@pytest.mark.asyncio
+async def test_library_recovers_from_missing_audio_without_losing_selection(
+    studio, monkeypatch
+):
+    app, requests, played = studio
+    Path("takes").mkdir()
+    for i in range(2):
+        Path(f"takes/take-{i}.wav").write_bytes(tone())
+
+    async def unavailable(path, notify):
+        raise ValueError("No output connected.")
+
+    monkeypatch.setattr(app.output, "send", unavailable)
+    async with app.run_test(size=(48, 12)) as pilot:
+        await pilot.press("ctrl+t", "space", "a")
+        assert app.screen.index == 1 and app.screen.pin == 0
+        assert "No output" in displayed_text(app.screen.query_one("#preview"))
+        assert not app.screen.listener and not requests and not played
+        await pilot.press("up")
+        assert not app.screen.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("next_line", ["", "Start a new line"])
+async def test_generation_failure_recovers_without_overwriting_a_new_draft(
+    studio, monkeypatch, next_line
+):
+    app, requests, played = studio
+    pending = asyncio.Event()
+
+    async def fail(*args):
+        await pending.wait()
+        raise ValueError("Try again later.")
+
+    monkeypatch.setattr(app.api, "speak", fail)
+    async with app.run_test() as pilot:
+        app.fill("Keep this take")
+        await pilot.press("enter")
+        app.fill(next_line)
+        pending.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app.prompt.value == (next_line or "Keep this take")
+        assert app.script == "Keep this take"
+        assert (
+            not requests and not played and not app.session and not app.query(TakeCard)
+        )
 
 
 @pytest.mark.asyncio
@@ -565,7 +782,7 @@ async def test_whale_editor_sizes_and_shortcuts(studio):
             editor = app.screen
             assert editor.view.size.height >= 4
             keys = editor.query_one("#style-keys")
-            assert "c " in str(keys.content)
+            assert "c " in displayed_text(keys)
             assert keys.region.bottom <= h
             await pilot.press("c")
             assert editor.hexes.region.right <= w

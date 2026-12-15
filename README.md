@@ -1,31 +1,50 @@
 # Fish Audio Studio
 
-Write a line, hear it aloud, then compare two takes without leaving your terminal. Keep the same voice across models, review waveforms and replay saved audio offline.
+Write a line and hear it in your terminal. Keep the same voice across models, switch between takes with **A** and **B**, and watch a 3D whale move with the recording.
+
+<a href="https://github.com/raitoxlol/fish-audio-cli/releases/download/v0.2.0/fish-audio-studio.mp4">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/studio.png">
+    <img src="docs/studio.gif" width="100%" alt="Fish Audio Studio in a terminal, switching the 3D whale from Lagoon to Sunset">
+  </picture>
+</a>
+
+[Watch the terminal demo with sound](https://github.com/raitoxlol/fish-audio-cli/releases/download/v0.2.0/fish-audio-studio.mp4) · [Release files](https://github.com/raitoxlol/fish-audio-cli/releases/tag/v0.2.0) · [Keyboard controls](#keyboard-controls) · [SSH playback](#playback-over-ssh)
 
 An independent client for [Fish Audio](https://fish.audio/). The official CLI is [`fa`](https://github.com/fishaudio/fish-audio-cli).
 
-![Fish Audio Studio with its 3D whale and speech prompt](docs/studio.png)
-
 ## Install
 
-Use [uv](https://docs.astral.sh/uv/) with Python 3.11 or later. The [v0.1.0 release](https://github.com/raitoxlol/fish-audio-cli/releases/tag/v0.1.0) includes a wheel, a source archive and SHA-256 checksums.
+Use [uv](https://docs.astral.sh/uv/) with Python 3.11 or later.
 
 ```sh
-uv tool install https://github.com/raitoxlol/fish-audio-cli/releases/download/v0.1.0/fish_audio_cli-0.1.0-py3-none-any.whl
+uv tool install https://github.com/raitoxlol/fish-audio-cli/releases/download/v0.2.0/fish_audio_cli-0.2.0-py3-none-any.whl
 fish-audio
 ```
 
-If your shell can't find `fish-audio`, run `uv tool update-shell` and restart your terminal. Check the install with `fish-audio --version`.
+Upgrading from an earlier wheel? Add `--reinstall` after `uv tool install`. Check the result with `fish-audio --version`. If your shell can't find the command, run `uv tool update-shell` and restart your terminal.
 
-Use a true-color terminal with a font that includes Braille and block characters. Install mpv, ffplay or afplay for local sound. FFmpeg enables waveform and duration analysis. Playback works without it for formats supported by your player.
+Use a true-color terminal with a font that includes Braille and block characters. Local playback needs mpv, ffplay or afplay. FFmpeg adds waveforms and duration. You can play audio without FFmpeg when the player supports the file format.
 
 ## First take
 
-Try **F2** for the whale camera or **F4** for the gradient editor without an account. For speech, you'll need a [Fish Audio API key](https://fish.audio/app/api-keys).
+1. **Check your sound.** Press **F1**, then **T** to play a short chime through the same output as your takes. Choose a device with **← →** and press **Enter** to use it for this session. **Esc** keeps the previous output. This works without an account or API credit. From the shell, run `fish-audio doctor --play`.
+2. **Write a line.** Press **Enter**. On first use, paste a [Fish Audio API key](https://fish.audio/app/api-keys) into the masked prompt. Your draft returns after sign-in. Review it and press **Enter** again to generate. You can also start with `/login`. See [Sign-in](#sign-in) for storage options.
+3. **Listen.** The first take uses [Hannah](https://fish.audio/m/9a9cf47702da476aa4629e2506d4a857) and `s3-pro-free`. The studio sends the script to Fish Audio, saves an MP3 in `./takes` and plays it automatically. Press **Ctrl+P** to stop or replay. Other models and transcription may consume [API credit](https://docs.fish.audio/developer-guide/getting-started/quickstart).
 
-1. Open `fish-audio`. Type `/login`, press Enter, then paste your API key into the masked prompt. The app verifies the key and saves it to the Linux keyring when available. Otherwise the studio keeps it for this session. See [Sign-in](#sign-in) for other options.
-2. Type a line and press Enter. Fish Audio receives the text and generates an MP3 using [Hannah](https://fish.audio/m/9a9cf47702da476aa4629e2506d4a857) and `s3-pro-free` on first use. Other models and transcription may consume API credit. See [Fish Audio's quickstart](https://docs.fish.audio/developer-guide/getting-started/quickstart).
-3. New takes play automatically. Press **Ctrl+P** to replay or stop the current recording. Files stay in `./takes` under the launch directory.
+## Keyboard controls
+
+| Key | In the studio |
+| --- | --- |
+| **F1** | Open shortcuts and test audio |
+| **Ctrl+O** | Choose the model for your next take |
+| **Ctrl+G** | Edit several lines. **Ctrl+S** generates speech |
+| **Ctrl+R** | Recall the last script into an empty prompt |
+| **Ctrl+P** | Replay or stop a take |
+| **Ctrl+T** | Browse, preview and compare recordings |
+| **F2** / **F3** / **F4** | Open the whale camera, pause motion or customize the whale |
+| **/** | Search commands |
+| **Esc** / **Ctrl+Q** | Cancel or quit |
 
 ## Keep the same voice
 
@@ -37,12 +56,12 @@ The shell and studio share the selection. Run `fish-audio voice` to see it or `f
 
 1. Type a line and press **Enter**. Use **Ctrl+G** for a longer script. Pasting multiple lines into the prompt opens the editor with the entire text. **Ctrl+S** generates speech, and **Esc** returns to your original draft.
 2. Press **Ctrl+O** to choose a model and **Enter** to save it. Press **Ctrl+R** in an empty prompt to recall the last script. Review the voice and model, then press **Enter** to generate a new take. For a multiline script, press **Ctrl+S** in the editor. You can also type `/again` to request a new take immediately. Both methods use the current settings.
-3. Press **Ctrl+T** to browse your audio. Use the arrows to highlight a recording, press **Space** to pin it as A, move to B and press **Enter** to play both. Press **E** to edit a script recorded in this session.
-4. For a quick comparison, `/compare` plays the last two takes, older first. Use `/compare 3 1` for any two entries by number. Playback and comparison reuse local files and do not need API credit.
+3. Press **Ctrl+T**. Browse with **↑ ↓** and use **P** to listen or stop without closing the list. Press **Space** to pin A. Highlight a second take, then press **A** or **B** to listen from the start. **Enter** plays the pair in sequence. **E** opens the script for a take from this session.
+4. For a quick comparison, `/compare` plays the last two takes, older first. Use `/compare 3 1` for any two entries by number. Playback uses local files and needs no API credit.
 
-The browser reads `take-*` audio files from `./takes`, newest filename first. New filenames include the requested model ID, so the model label survives a restart. Script text, speaking rate and the voice used for each recording stay in memory. Earlier sessions show filenames. The waveform uses peaks decoded from the saved file. The playhead estimates position from elapsed time, so a remote player may start slightly later.
+![A pinned S3 Free recording and an S3 Pro preview in the Takes panel](docs/comparison.png)
 
-![Two takes in Fish Audio Studio](docs/comparison.png)
+The browser reads `take-*` audio files from `./takes` in the launch directory, newest filename first. Timestamps and model labels come from the filenames. Scripts, speaking rate and the voice used for each recording stay in memory. The waveform uses peaks decoded from the saved file. The playhead estimates position from elapsed time, so a remote player may start slightly later.
 
 ### Model names
 
@@ -61,6 +80,13 @@ Fish Audio describes [S3 Free and S3 Pro as two tiers of the same model](https:/
 ![The model picker shows the saved selection, each API model ID and credit use](docs/models.png)
 
 ## Playback over SSH
+
+Run `fish-audio doctor` to see the chosen player and waveform support. Add `--play` for an audible check. Use `--device auto`, `--device local` or `--device mac` with `doctor`, `play` or `say` for one command.
+
+```sh
+fish-audio doctor --device mac --play
+fish-audio play narration.wav --device mac
+```
 
 The studio and `fish-audio say` autoplay by default. If you SSH into the host from a paired Mac, the app sends the audio back over SSH and runs macOS `afplay`. It removes the temporary recording after playback. The API key stays on the host. MP3 and WAV play directly. Opus requires ffmpeg on the host.
 
@@ -102,6 +128,7 @@ Type `/` to browse commands. Use arrows to select, Tab to complete and Enter to 
 
 | Command | Action |
 | --- | --- |
+| `/help`, `/doctor` | Open the keyboard guide and audio test |
 | `/voices River` or `/voices --mine` | Search up to eight results and choose with the arrow keys |
 | `/voice 2` | Remember a result by number. Also accepts a voice ID or `default` |
 | `/theme`, `/gradient` | Preview and save the whale's appearance |

@@ -212,7 +212,7 @@ class WhaleView(Widget):
         rows = min(height if self.monitor else height - 1, 34)
         w = min(width, 156)
         self.lines = []
-        if rows >= (7 if self.id == "monitor" else 4) and w >= 18:
+        if rows >= 4 and w >= 18:
             phase = self.elapsed * tau / ORBIT_SECONDS
             yaw = (
                 (0.62 if self.cinema else 0.36) * sin(phase)

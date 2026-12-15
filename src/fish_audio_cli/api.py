@@ -138,22 +138,28 @@ class Fish:
         return path
 
 
-async def play(path):
+def player_command():
     for command in (
         ["mpv", "--no-video", "--no-terminal"],
         ["ffplay", "-nodisp", "-autoexit"],
         ["afplay"],
     ):
         if shutil.which(command[0]):
-            proc = await asyncio.create_subprocess_exec(
-                *command, str(path.absolute()), stdout=-3, stderr=-3
-            )
-            try:
-                if await proc.wait():
-                    raise ValueError(f"Playback failed · {path}")
-            finally:
-                if proc.returncode is None:
-                    proc.kill()
-                    await proc.wait()
-            return
-    raise ValueError("Install mpv or ffplay for playback.")
+            return command
+    return None
+
+
+async def play(path):
+    command = player_command()
+    if not command:
+        raise ValueError("Install mpv, ffplay or afplay for playback.")
+    proc = await asyncio.create_subprocess_exec(
+        *command, str(path.absolute()), stdout=-3, stderr=-3
+    )
+    try:
+        if await proc.wait():
+            raise ValueError(f"Playback failed · {path.name}")
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()

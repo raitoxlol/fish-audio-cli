@@ -8,6 +8,7 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Input, Static
+from textual.widgets.input import Selection
 
 from .brand import (
     CORAL,
@@ -150,7 +151,7 @@ class Appearance(ModalScreen):
         self.hexes.display = True
         self.hexes.value = " ".join(self.look.colors)
         self.hexes.focus()
-        self.hexes.select_all()
+        self.hexes.selection = Selection(0, len(self.hexes.value))
         self.draw()
 
     @on(Input.Changed, "#hexes")

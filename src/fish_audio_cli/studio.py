@@ -34,6 +34,7 @@ from .brand import (
     voice_settings,
 )
 from .commands import CHOICES, COMMANDS, completions
+from .guide import Guide
 from .library import Editor, Library
 from .models import DEFAULT_MODEL, MODELS, model_id
 from .playback import Output
@@ -98,6 +99,7 @@ class Studio(App):
     CSS_PATH = "studio.tcss"
     BINDINGS: ClassVar = [
         ("escape", "cancel", "Cancel"),
+        ("f1", "guide", "Help and sound check"),
         ("f2", "whale", "Whale camera"),
         ("f3", "motion", "Pause or resume whale"),
         ("f4", "appearance", "Whale style"),
@@ -140,6 +142,8 @@ class Studio(App):
         self.index = 0
         self.draft = ""
         self.model_draft = ""
+        self.login_draft = ""
+        self.resume_editor: str | None = None
         self.menu_value = None
         self.options = []
         self.selected = 0
@@ -218,6 +222,18 @@ class Studio(App):
             and not isinstance(self.screen, ModalScreen)
         )
 
+    def action_guide(self):
+        if self.ready:
+            self.push_screen(Guide(self.output.mode), self.guide_closed)
+
+    def guide_closed(self, result):
+        self.back()
+        if result == "login":
+            self.begin_login(self.prompt.value)
+        elif result:
+            self.output.mode = result
+            self.status()
+
     def action_motion(self):
         if isinstance(self.screen, ModalScreen):
             return
@@ -256,6 +272,17 @@ class Studio(App):
             self.screen.track(self.active_card)
         elif self.screen is self.workbench:
             self.back()
+
+    def pop_screen(self):
+        if isinstance(self.screen, Library):
+            # Older Textual versions paint a resumed screen before reflowing it.
+            self.workbench._refresh_layout(self.size)
+        result = super().pop_screen()
+        # Textual can flush a layout change before the queued full repaint.
+        # Include the entire screen in that first frame so no modal edge survives.
+        self.screen.refresh()
+        self.screen._compositor.update_widgets({self.screen})
+        return result
 
     def back(self, _result=None):
         self.monitor.paused = self.workbench.query_one("#logo", WhaleView).paused
@@ -299,6 +326,8 @@ class Studio(App):
                 hint.append(f"{len(self.prompt.value)} chars   ", style=MUTED)
             if self.picking_model:
                 hint.append("↵ Save model", style=SKY)
+            elif not command and not self.api.key:
+                hint.append("↵ Sign in", style=GOLD)
             else:
                 hint.append(
                     "↵ Choose" if command else "↵ Generate",
@@ -308,7 +337,9 @@ class Studio(App):
         if secret:
             settings = Text("fish.audio/app/api-keys", style=GOLD)
             if width >= 62:
-                settings.append("   ·   Saves to system keyring", style=MUTED)
+                settings.append("   ·   Enter to verify", style=MUTED)
+                if self.login_draft or self.resume_editor:
+                    settings.append("   ·   Draft kept", style=MINT)
         else:
             available = width - (2 if self.compact else 9)
             auto = Text()
@@ -362,7 +393,7 @@ class Studio(App):
                 right.append("Studio + say    ", style=MUTED)
             right.append(f"{self.selected + 1}/{len(self.options)}", style=MUTED)
         else:
-            hints = [("/", "commands"), ("ctrl+o", "model")]
+            hints = [("f1", "help"), ("/", "commands"), ("ctrl+o", "model")]
             if self.workbench.has_class("session"):
                 if self.script and not self.prompt.value:
                     hints.append(("ctrl+r", "retake"))
@@ -393,9 +424,10 @@ class Studio(App):
         self.workbench.add_class("session")
         self.workbench.query_one("#logo").display = False
         feed = self.workbench.query_one("#feed", VerticalScroll)
-        feed.mount(item)
+        mounted = feed.mount(item)
         feed.scroll_end(animate=False)
         self.status()
+        return mounted
 
     def log_line(self, message, color=MUTED):
         self.present(Static(Text(message, style=color), classes="notice"))
@@ -503,14 +535,36 @@ class Studio(App):
     def action_newer(self):
         self.workbench.query_one("#feed").scroll_page_down()
 
+    def begin_login(self, draft="", editor=None):
+        self.login_draft = draft
+        self.resume_editor = editor
+        self.fill("")
+        self.prompt.password = True
+        self.prompt.placeholder = "Paste your Fish Audio API key"
+        self.menu()
+
+    def close_login(self):
+        self.fill("")
+        self.prompt.password = False
+        self.prompt.placeholder = PLACEHOLDER
+        self.fill(self.login_draft)
+        self.login_draft = ""
+        self.menu()
+
+    def reopen_editor(self):
+        if self.resume_editor is not None:
+            script, self.resume_editor = self.resume_editor, None
+            self.edit(script)
+
     def action_cancel(self):
-        if self.job and not self.picking_model:
+        if self.prompt.password:
+            self.close_login()
+            self.reopen_editor()
+        elif self.job and not self.picking_model:
             self.job.cancel()
         else:
             self.fill(self.model_draft)
             self.model_draft = ""
-            self.prompt.password = False
-            self.prompt.placeholder = PLACEHOLDER
             self.index = len(self.history)
             self.menu()
 
@@ -573,18 +627,14 @@ class Studio(App):
             if takes:
                 self.push_screen(Library(takes), self.library_closed)
             else:
-                self.log_line(
+                self.notify(
                     "No takes yet. Enter a script to make your first recording."
                 )
 
-    def library_closed(self, result):
+    def library_closed(self, script):
         self.back()
-        if result:
-            action, queue = result
-            if action == "edit":
-                self.edit(queue[0].text)
-            else:
-                self.start("/play", queue=queue)
+        if script:
+            self.edit(script)
 
     def action_editor(self):
         self.edit(self.prompt.value or self.script)
@@ -596,6 +646,9 @@ class Studio(App):
     def editor_closed(self, script):
         self.back()
         if script:
+            if not self.api.key:
+                self.begin_login(self.prompt.value, editor=script)
+                return
             self.fill("")
             self.start(script, literal=True)
 
@@ -604,13 +657,16 @@ class Studio(App):
         if self.job and not self.picking_model:
             return
         line = self.prompt.value.strip()
+        if not self.prompt.password and not self.api.key and not line.startswith("/"):
+            self.begin_login(self.prompt.value)
+            return
         if not line:
             return
         if self.prompt.password:
             if not line.isascii() or any(c.isspace() for c in line):
-                self.log_line("Invalid key format.", GOLD)
+                self.notify("Invalid key format.", severity="warning")
                 return
-            self.action_cancel()
+            self.close_login()
             self.start("/login", key=line)
             return
         self.sync_menu()
@@ -630,6 +686,9 @@ class Studio(App):
         self.index = len(self.history)
         if self.options:
             self.menu()
+        if line in ("/help", "/doctor"):
+            self.action_guide()
+            return
         if line == "/whale":
             self.action_whale()
             return
@@ -637,10 +696,7 @@ class Studio(App):
             self.action_appearance()
             return
         if line == "/login":
-            self.fill("")
-            self.prompt.password = True
-            self.prompt.placeholder = "Paste your Fish Audio API key"
-            self.status()
+            self.begin_login()
             return
         if line.split(maxsplit=1)[0] == "/login":
             self.log_line("Type /login alone, then enter the key in the masked prompt.")
@@ -662,8 +718,9 @@ class Studio(App):
             self.start(line)
 
     def start(self, line, *, key=None, queue=None, literal=False):
+        cards, mounted = self.cue(queue) if queue else (None, None)
         self.job = self.run_worker(
-            self.execute(line, key, queue, literal),
+            self.execute(line, key, cards, literal),
             name="studio",
             description="Fish Audio",
         )
@@ -682,13 +739,16 @@ class Studio(App):
             activity.display = True
             activity.update(message)
         self.status()
+        return mounted
 
-    async def execute(self, line, key, queue, literal):
+    async def execute(self, line, key, cards, literal):
         try:
             if key is not None:
-                self.log_line(await login(self.api, key, session_fallback=True), MINT)
-            elif queue:
-                await self.audition(queue)
+                self.notify(
+                    await login(self.api, key, session_fallback=True), markup=False
+                )
+            elif cards:
+                await self.audition(cards)
             elif literal or not line.startswith("/"):
                 await self.generate(line)
             else:
@@ -697,8 +757,9 @@ class Studio(App):
             self.log_line("Stopped.")
             raise
         except (ValueError, OSError, httpx.HTTPError, KeyError, IndexError) as exc:
-            self.log_line(f"×  {exc}", CORAL)
-            if isinstance(self.screen, Cinema):
+            if key is None:
+                self.log_line(f"×  {exc}", CORAL)
+            if key is not None or isinstance(self.screen, Cinema):
                 self.notify(str(exc), severity="error", markup=False)
 
     def on_worker_state_changed(self, event: Worker.StateChanged):
@@ -710,6 +771,7 @@ class Studio(App):
                 self.draw_menu()
             else:
                 self.menu()
+            self.reopen_editor()
 
     async def generate(self, text: str):
         self.script = text
@@ -747,10 +809,18 @@ class Studio(App):
                 self.screen.track(None)
             if card.generating and take.path not in self.session:
                 await card.remove()
+                if (
+                    not self.prompt.value
+                    and self.screen is self.workbench
+                    and "\n" not in take.text
+                    and not take.text.startswith("/")
+                ):
+                    self.fill(take.text)
             else:
                 card.playing("")
 
-    async def audition(self, takes):
+    def cue(self, takes):
+        """Place the first card before revealing the studio behind the library."""
         feed = self.workbench.query_one("#feed", VerticalScroll)
         last = feed.children[-1]
         if (
@@ -760,11 +830,17 @@ class Studio(App):
             and last.take.path == takes[0].path
         ):
             feed.scroll_end(animate=False)
-            await self.run_card(last)
-            return
-        for index, take in enumerate(takes):
-            card = TakeCard(take, badge="AB"[index] if len(takes) == 2 else "")
-            self.present(card)
+            return [last], None
+        cards = [
+            TakeCard(take, badge="AB"[index] if len(takes) == 2 else "")
+            for index, take in enumerate(takes)
+        ]
+        return cards, self.present(cards[0])
+
+    async def audition(self, cards):
+        for index, card in enumerate(cards):
+            if index:
+                self.present(card)
             await self.run_card(card)
 
     async def dispatch(self, line):
@@ -829,7 +905,8 @@ class Studio(App):
                     if cmd == "/compare"
                     else "Choose a recording from /takes."
                 )
-            await self.audition([files[int(n) - 1] for n in indices])
+            cards, _ = self.cue([files[int(n) - 1] for n in indices])
+            await self.audition(cards)
         elif cmd == "/again" and not arg:
             if not self.script:
                 raise ValueError("Enter a script first.")

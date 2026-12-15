@@ -22,6 +22,7 @@ COMMANDS = {
     "/theme": "Whale style · presets or 2–5 hex colors",
     "/login": "Sign in with an API key",
     "/logout": "Remove the saved API key",
+    "/help": "Shortcuts, audio output and sound check",
     "/clear": "Return to the welcome screen",
     "/quit": "Exit studio",
 }

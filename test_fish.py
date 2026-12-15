@@ -2,6 +2,7 @@ import asyncio
 import json
 import sys
 import tomllib
+import wave
 from pathlib import Path
 
 import httpx
@@ -10,6 +11,7 @@ import pytest
 
 from fish_audio_cli import auth, main, playback
 from fish_audio_cli.api import Fish
+from fish_audio_cli.library import Editor
 from fish_audio_cli.ocean import render
 from fish_audio_cli.preferences import Voice
 from fish_audio_cli.scene import Cinema, WhaleView
@@ -356,11 +358,121 @@ async def test_shell_autoplay(monkeypatch, tmp_path, option, expected):
     async def speak(*args):
         return path
 
-    async def played(file):
-        calls.append(file)
+    async def played(file, mode):
+        calls.append((file, mode))
 
     monkeypatch.setattr(Fish, "speak", speak)
     monkeypatch.setattr(playback, "play_once", played)
     monkeypatch.setattr(sys, "argv", ["fish-audio", "say", "hello", *option])
     await asyncio.to_thread(main)
-    assert calls == ([path] if expected else [])
+    assert calls == ([(path, "auto")] if expected else [])
+
+
+async def test_first_take_survives_cancel_and_bad_key(keyring, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    calls = []
+    draft = "  A new horizon.  "
+
+    def handle(request):
+        calls.append(request.url.path)
+        assert request.url.path == "/apikey/self"
+        if len(calls) == 1:
+            return httpx.Response(401)
+        return httpx.Response(200, json={"_id": "test"})
+
+    app = Studio(Fish("", httpx.MockTransport(handle)))
+    async with app.run_test() as pilot:
+        await pilot.press("enter")
+        assert app.prompt.password and not calls
+        await pilot.press("escape")
+        app.fill(draft)
+        await pilot.press("enter")
+        assert app.prompt.password and not app.prompt.value
+        assert not app.history and not calls
+        app.fill("private-value")
+        await pilot.press("f1", "ctrl+g", "escape")
+        assert app.prompt.value == draft and not app.prompt.password
+        assert not calls and not keyring
+        for key in ("invalid", "accepted"):
+            await pilot.press("enter")
+            assert app.prompt.password
+            app.fill(key)
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert not app.prompt.password and app.prompt.value == draft
+            assert not app.history and not app.session and not app.script
+            assert key not in app.export_screenshot()
+        assert keyring == {"key": "accepted"} and app.api.key == "accepted"
+        assert len(calls) == 2
+
+
+async def test_editor_draft_waits_for_explicit_generation_after_sign_in(
+    keyring, monkeypatch, tmp_path
+):
+    monkeypatch.chdir(tmp_path)
+    text = "Listen.\nThere's a whale singing."
+
+    def handle(request):
+        assert request.url.path == "/apikey/self"
+        return httpx.Response(200, json={"_id": "test"})
+
+    app = Studio(Fish("", httpx.MockTransport(handle)))
+    async with app.run_test() as pilot:
+        app.fill("Original line")
+        await pilot.press("ctrl+g")
+        app.screen.editor.load_text(text)
+        await pilot.press("ctrl+s", "escape")
+        assert isinstance(app.screen, Editor) and app.screen.editor.text == text
+        await pilot.press("ctrl+s")
+        assert app.prompt.password
+        app.fill("sample")
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert isinstance(app.screen, Editor)
+        assert app.screen.editor.text == text and not app.script
+        await pilot.press("escape")
+        assert app.prompt.value == "Original line" and keyring == {"key": "sample"}
+
+
+async def test_doctor_chime_is_offline_and_uses_the_same_output_as_play(
+    monkeypatch, tmp_path, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("fish_audio_cli.load_key", lambda: pytest.fail("key lookup"))
+    monkeypatch.setattr(playback, "mac_host", lambda: "paired")
+    monkeypatch.setattr(playback, "local_available", lambda: False)
+    sent = []
+
+    async def send(host, path):
+        assert host == "paired"
+        if not sent:
+            with wave.open(str(path), "rb") as wav:
+                assert wav.getparams()[:3] == (1, 2, playback.CHIME_RATE)
+                data = wav.readframes(wav.getnframes())
+                assert data == playback.chime()
+                samples = np.frombuffer(data, "<i2")
+                assert samples[0] == samples[-1] == 0
+                assert 4000 < np.abs(samples).max() < 16000
+        sent.append(path)
+
+    monkeypatch.setattr(playback, "play_mac", send)
+    for args in (["doctor"], ["doctor", "--play"], ["play", "last.wav"]):
+        monkeypatch.setattr(sys, "argv", ["fish-audio", *args, "--device", "mac"])
+        await asyncio.to_thread(main)
+        if len(args) == 1:
+            assert not sent
+    assert len(sent) == 2 and not sent[0].exists()
+    assert sent[1] == Path("last.wav") and not Path("takes").exists()
+    assert "Sound check finished" in capsys.readouterr().out
+
+
+async def test_doctor_reports_unavailable_output_without_playing(monkeypatch, capsys):
+    monkeypatch.setattr(playback, "local_available", lambda: False)
+    monkeypatch.setattr(playback, "player_command", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["fish-audio", "doctor", "--play"])
+    with pytest.raises(SystemExit) as result:
+        await asyncio.to_thread(main)
+    assert result.value.code == 1
+    assert "Install mpv" in capsys.readouterr().err

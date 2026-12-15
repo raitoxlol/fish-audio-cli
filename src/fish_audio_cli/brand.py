@@ -69,9 +69,11 @@ def small_logo(colors=PALETTES["Lagoon"]) -> Text:
 
 def voice_settings(label: str, model: str, rate: float, fmt: str, width: int) -> Text:
     gap = "  ·  " if width >= 50 else "  "
+    credit = "  API credit" if width >= 60 and not model.endswith("-free") else ""
     extra = Text.assemble(
         (gap, SLATE),
         (MODEL_NAMES[model], model_color(model)),
+        (credit, GOLD),
         (gap, SLATE),
         (f"{rate:g}×", ICE),
         (gap, SLATE),

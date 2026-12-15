@@ -21,6 +21,8 @@ def main():
         "--version", action="version", version=f"%(prog)s {version('fish-audio-cli')}"
     )
     sub = parser.add_subparsers(dest="command")
+    check = sub.add_parser("doctor", help="Check playback without a Fish Audio account")
+    check.add_argument("--play", action="store_true", help="Play a short test chime")
     sub.add_parser("login", help="Verify an API key and save it to the system keyring")
     sub.add_parser("status", help="Verify the current Fish Audio sign-in")
     sub.add_parser("logout", help="Remove the saved API key from this machine")
@@ -41,9 +43,15 @@ def main():
         default=True,
         help="Play speech after saving (default on)",
     )
-    sub.add_parser("play", help="Play a saved recording").add_argument(
-        "file", type=Path
-    )
+    play = sub.add_parser("play", help="Play a saved recording")
+    play.add_argument("file", type=Path)
+    for command in (say, play, check):
+        command.add_argument(
+            "--device",
+            choices=("auto", "local", "mac"),
+            default="auto",
+            help="Audio output for this command (default auto)",
+        )
     voice = sub.add_parser(
         "voice", help="Show or save the voice shared with the studio"
     )
@@ -60,7 +68,15 @@ def main():
         "file", type=Path
     )
     args = parser.parse_args()
-    offline = args.command in ("login", "logout", "voice", "model", "models", "play")
+    offline = args.command in (
+        "login",
+        "logout",
+        "voice",
+        "model",
+        "models",
+        "play",
+        "doctor",
+    )
     api = Fish("" if offline else load_key())
     if not args.command:
         from .studio import Studio
@@ -68,7 +84,11 @@ def main():
         Studio(api).launch()
         return
     try:
-        if args.command == "login":
+        if args.command == "doctor":
+            from .playback import doctor
+
+            asyncio.run(doctor(args.device, args.play))
+        elif args.command == "login":
             key = (
                 getpass("Fish Audio API key: ")
                 if sys.stdin.isatty()
@@ -85,7 +105,7 @@ def main():
         elif args.command == "play":
             from .playback import play_once
 
-            asyncio.run(play_once(args.file))
+            asyncio.run(play_once(args.file, args.device))
         elif args.command == "say":
             text = sys.stdin.read() if args.text == "-" else args.text
             selected = args.model or SpeechModel.load().id
@@ -102,7 +122,7 @@ def main():
             if args.play:
                 from .playback import play_once
 
-                asyncio.run(play_once(path))
+                asyncio.run(play_once(path, args.device))
         elif args.command in ("model", "models"):
             if args.command == "model" and args.name:
                 selected = model_id(" ".join(args.name))

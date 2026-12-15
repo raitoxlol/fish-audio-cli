@@ -1,4 +1,7 @@
-"""The take browser works offline. Only the selected file is decoded."""
+"""Browse and listen to recordings offline without leaving the script."""
+
+import asyncio
+from time import monotonic
 
 from rich.text import Text
 from textual import events, work
@@ -6,8 +9,10 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Static, TextArea
+from textual.worker import get_current_worker
 
 from .brand import (
+    CORAL,
     GOLD,
     ICE,
     MINT,
@@ -35,6 +40,11 @@ class Library(ModalScreen):
         self.takes = takes
         self.index = 0
         self.pin = None
+        self.listening = None
+        self.listener = None
+        self.audio_lock = asyncio.Lock()
+        self.started = None
+        self.error = ""
 
     def compose(self) -> ComposeResult:
         with Vertical(id="browser"):
@@ -44,6 +54,7 @@ class Library(ModalScreen):
             yield Static(id="library-keys")
 
     def on_mount(self):
+        self.timer = self.set_interval(1 / 15, self.draw_preview, pause=True)
         self.select(0)
 
     def on_resize(self):
@@ -60,6 +71,7 @@ class Library(ModalScreen):
         return self.app.size.height < 20 or self.app.size.width < 60
 
     def select(self, index):
+        self.stop_listening()
         self.index = index % len(self.takes)
         self.draw()
         self.analyze(self.takes[self.index])
@@ -68,7 +80,47 @@ class Library(ModalScreen):
     async def analyze(self, take: Take):
         await take.analyze()
         if self.is_mounted and self.takes[self.index] is take:
-            self.draw()
+            self.draw_preview()
+
+    def stop_listening(self):
+        if self.listener:
+            self.listener.cancel()
+        self.listener = self.listening = self.started = None
+        self.timer.pause()
+        self.error = ""
+
+    def listen(self, index):
+        self.stop_listening()
+        self.listening = index
+        self.listener = self.run_worker(self.play_clip(self.takes[index]))
+        self.draw()
+
+    async def play_clip(self, take):
+        worker = get_current_worker()
+
+        def playing(_route):
+            if self.listener is worker:
+                self.app.current_take = take
+                self.started = monotonic()
+                self.timer.resume()
+                self.draw_preview()
+
+        try:
+            # A fast A/B switch must let the previous player exit first.
+            async with self.audio_lock:
+                await self.app.output.send(take.path, playing)
+        except (ValueError, OSError) as exc:
+            if self.listener is worker:
+                self.error = str(exc)
+        finally:
+            if self.listener is worker and self.is_mounted:
+                self.timer.pause()
+                self.listener = self.listening = self.started = None
+                self.draw()
+
+    @property
+    def comparing(self):
+        return self.pin is not None and self.pin != self.index
 
     def draw(self):
         self.set_class(self.small, "compact")
@@ -98,7 +150,8 @@ class Library(ModalScreen):
             line = Text(
                 f" {marker} ", style=f"bold {GOLD if self.pin is not None else MINT}"
             )
-            line.append(f"{i + 1:02}  ", style=ICE if selected else MUTED)
+            line.append(f"{i + 1:02}", style=ICE if selected else MUTED)
+            line.append("▶ " if self.listening == i else "  ", style=MINT)
             if width >= 45:
                 line.append(
                     f"{MODEL_NAMES.get(item.model, 'Saved'):12}",
@@ -115,29 +168,17 @@ class Library(ModalScreen):
                 line.stylize("on #1e3850")
             lines.append(line)
         self.query_one("#recordings").update(Text("\n").join(lines))
-        take = self.takes[self.index]
-        wave = take.waveform
-        details = [
-            sides(
-                description(take, width - 8),
-                Text(timestamp(wave.seconds) if wave else "", style=ICE),
-                width,
-            )
-        ]
-        if wave:
-            details.append(
-                waveform(
-                    wave, width, 1 if self.small else 3, colors=self.app.look.colors
-                )
-            )
-        details.append(cropped(str(take.path), width, MUTED))
-        self.query_one("#preview").update(Text("\n").join(details))
-        comparing = self.pin is not None and self.pin != self.index
-        enter = "↵" if width < 42 else "enter"
-        actions = [(enter, "compare" if comparing else "play")]
+        self.draw_preview()
+        actions = []
+        if self.comparing:
+            actions.append(("a/b", "listen"))
+        if not self.comparing or self.listener:
+            actions.append(("p", "stop" if self.listener else "listen"))
         if len(self.takes) > 1:
             actions.append(("space", "unpin" if self.pin is not None else "pin A"))
-        if take.text:
+        enter = "↵" if width < 42 else "enter"
+        actions.append((enter, "compare" if self.comparing else "play"))
+        if self.takes[self.index].text:
             actions.append(("e", "edit"))
         actions.append(("↑↓", "browse"))
         self.query_one("#library-keys").update(
@@ -146,9 +187,62 @@ class Library(ModalScreen):
             )
         )
 
-    def on_key(self, event: events.Key):
-        key = event.key
-        if key in ("up", "down"):
+    def draw_preview(self):
+        width = panel_width(self.app.size.width, self.small)
+        i = self.index if self.listening is None else self.listening
+        take = self.takes[i]
+        wave = take.waveform
+        elapsed = None
+        clock = Text()
+        if self.started is not None:
+            elapsed = monotonic() - self.started
+            if wave:
+                elapsed = min(elapsed, wave.seconds)
+            clock.append("▶ " + timestamp(elapsed), style=MINT)
+            if wave:
+                clock.append(" / ", style=MUTED)
+        elif self.listener:
+            clock.append("Starting…", style=SKY)
+        if wave and (not self.listener or self.started is not None):
+            clock.append(timestamp(wave.seconds), style=ICE)
+        badge = "A" if i == self.pin else "B" if self.comparing else ""
+        label = description(take, width - clock.cell_len - 1, badge)
+        details = [sides(label, clock, width)]
+        rows = 1 if self.small else 3
+        if wave:
+            details.append(
+                waveform(wave, width, rows, elapsed, colors=self.app.look.colors)
+            )
+        else:
+            details.extend(Text() for _ in range(rows))
+        details.append(
+            cropped(self.error or str(take.path), width, CORAL if self.error else MUTED)
+        )
+        self.query_one("#preview").update(Text("\n").join(details))
+
+    async def leave(self, *, play=None, edit=None):
+        self.stop_listening()
+        # Textual cancels all screen workers on dismissal. Let the player's
+        # shutdown finish before it can be cancelled twice or a queue starts.
+        async with self.audio_lock:
+            with self.app.batch_update():
+                if play:
+                    mounted = self.app.start("/play", queue=play)
+                    if mounted is not None:
+                        await mounted
+                self.dismiss(edit)
+
+    async def on_key(self, event: events.Key):
+        key = event.key.lower()
+        if key in ("p", "ctrl+p"):
+            if self.listener:
+                self.stop_listening()
+                self.draw()
+            else:
+                self.listen(self.index)
+        elif key in ("a", "b") and self.comparing:
+            self.listen(self.pin if key == "a" else self.index)
+        elif key in ("up", "down"):
             self.select(self.index + (1 if key == "down" else -1))
         elif key in ("home", "end"):
             self.select(0 if key == "home" else -1)
@@ -163,6 +257,7 @@ class Library(ModalScreen):
                 )
             )
         elif key == "space" and len(self.takes) > 1:
+            self.stop_listening()
             if self.pin is None:
                 self.pin = self.index
                 self.select(self.index + 1)
@@ -170,17 +265,14 @@ class Library(ModalScreen):
                 self.pin = None
                 self.draw()
         elif key == "e" and self.takes[self.index].text:
-            self.dismiss(("edit", [self.takes[self.index]]))
+            await self.leave(edit=self.takes[self.index].text)
         elif key == "enter":
             queue = [self.takes[self.index]]
-            if self.pin is not None and self.pin != self.index:
+            if self.comparing:
                 queue.insert(0, self.takes[self.pin])
-            # Dismissal and the playback worker run on separate event queues.
-            # Avoid flashing the welcome screen between the library and player.
-            self.app.delay_update()
-            self.dismiss(("play", queue))
+            await self.leave(play=queue)
         elif key in ("escape", "ctrl+t"):
-            self.dismiss()
+            await self.leave()
         else:
             return
         event.stop()

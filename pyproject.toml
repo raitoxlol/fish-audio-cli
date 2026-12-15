@@ -1,6 +1,6 @@
 [project]
 name = "fish-audio-cli"
-version = "0.1.0"
+version = "0.2.0"
 description = "An independent terminal studio for generating, playing and comparing speech with Fish Audio."
 readme = "README.md"
 keywords = ["fish-audio", "text-to-speech", "terminal", "tui"]
@@ -24,7 +24,7 @@ requires = ["uv_build>=0.13,<0.14"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-source-include = ["docs/*.png", "conftest.py", "test_*.py", "uv.lock"]
+source-include = ["docs/*.png", "docs/*.gif", "conftest.py", "test_*.py", "uv.lock"]
 
 [dependency-groups]
 dev = [
