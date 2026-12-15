@@ -7,6 +7,8 @@ from pathlib import Path
 
 import httpx
 
+from .preferences import Voice
+
 MODELS = (
     "s3-pro-free",
     "s3-pro",
@@ -110,9 +112,12 @@ class Fish:
             raise ValueError("Check text, model and output extension (mp3, wav, opus).")
         if path.exists():
             raise FileExistsError(f"Already exists · {path}")
-        body = {"text": text, "format": fmt, "prosody": {"speed": speed(rate)}}
-        if voice:
-            body["reference_id"] = voice
+        body = {
+            "text": text,
+            "format": fmt,
+            "prosody": {"speed": speed(rate)},
+            "reference_id": voice or Voice.load().id,
+        }
         async with self.client() as client:
             path.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:

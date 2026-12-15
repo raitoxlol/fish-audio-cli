@@ -121,7 +121,11 @@ class Library(ModalScreen):
             )
         ]
         if wave:
-            details.append(waveform(wave, width, 1 if self.small else 3))
+            details.append(
+                waveform(
+                    wave, width, 1 if self.small else 3, colors=self.app.look.colors
+                )
+            )
         details.append(cropped(str(take.path), width, MUTED))
         self.query_one("#preview").update(Text("\n").join(details))
         comparing = self.pin is not None and self.pin != self.index

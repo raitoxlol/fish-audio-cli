@@ -20,6 +20,7 @@ from .brand import (
     sides,
     spectrum,
 )
+from .preferences import DEFAULT_LOOK
 from .takes import Take, Waveform
 
 
@@ -28,7 +29,9 @@ def timestamp(seconds: float) -> str:
     return f"{deciseconds // 600}:{deciseconds // 10 % 60:02}.{deciseconds % 10}"
 
 
-def waveform(wave: Waveform, width: int, rows=3, elapsed=None) -> Text:
+def waveform(
+    wave: Waveform, width: int, rows=3, elapsed=None, *, colors=DEFAULT_LOOK.colors
+) -> Text:
     """Two peak samples per cell. The unplayed region is a muted continuation."""
     width = max(1, width)
     center = 2 * rows
@@ -41,6 +44,7 @@ def waveform(wave: Waveform, width: int, rows=3, elapsed=None) -> Text:
         color = spectrum(
             round(32 * x / max(1, width - 1)),
             0.42 if cursor is not None and x > cursor else 1,
+            colors,
         )
         if x == cursor:
             for line in lines:
@@ -59,12 +63,15 @@ def waveform(wave: Waveform, width: int, rows=3, elapsed=None) -> Text:
     return Text("\n").join(lines)
 
 
-def meter(width: int, elapsed: float) -> Text:
+def meter(width: int, elapsed: float, colors) -> Text:
     """Activity indicator only. Never pass off a loading animation as audio."""
     line = Text()
     for i in range(width):
         height = round(3.5 + 3.5 * sin(0.58 * i - elapsed * 6) * sin(i / 4 + elapsed))
-        line.append("▁▂▃▄▅▆▇█"[height], style=spectrum(round(32 * i / width)))
+        line.append(
+            "▁▂▃▄▅▆▇█"[height],
+            style=spectrum(round(32 * i / max(1, width - 1)), colors=colors),
+        )
     return line
 
 
@@ -123,6 +130,7 @@ class TakeCard(Static):
         if not width:
             return
         compact = self.app.compact
+        colors = self.app.look.colors
         take = self.take
         wave = take.waveform
         active = self.generating or bool(self.route)
@@ -142,12 +150,16 @@ class TakeCard(Static):
         if wave:
             lines.append(
                 waveform(
-                    wave, width, 1 if compact else 3, elapsed if self.route else None
+                    wave,
+                    width,
+                    1 if compact else 3,
+                    elapsed if self.route else None,
+                    colors=colors,
                 )
             )
         if self.generating:
             status = Text("Rendering  ", style=SKY)
-            status.append_text(meter(min(19, max(1, width - 12)), elapsed))
+            status.append_text(meter(min(19, max(1, width - 12)), elapsed, colors))
         elif self.route:
             status = Text(self.route, style=MINT)
         else:

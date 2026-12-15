@@ -4,6 +4,8 @@ from functools import lru_cache
 
 from rich.text import Text
 
+from .preferences import PALETTES
+
 MINT = "#64f4d2"
 SKY = "#6ebfff"
 IRIS = "#bba5ff"
@@ -33,15 +35,21 @@ def model_color(model: str) -> str:
     return MINT if model.endswith("-free") else SKY
 
 
-@lru_cache(maxsize=256)
-def spectrum(step: int, brightness=1.0) -> str:
-    """Aqua through blue to violet, quantized for use over SSH."""
-    stops = ((90, 249, 209), (76, 192, 255), (180, 155, 255))
-    start = min(step // 16, 1)
-    distance = (step - start * 16) / 16
+@lru_cache(maxsize=1024)
+def gradient(colors: tuple[str, ...], position: float) -> tuple[int, ...]:
+    location = min(1.0, max(0.0, position)) * (len(colors) - 1)
+    left = min(int(location), len(colors) - 2)
+    a, b = bytes.fromhex(colors[left][1:]), bytes.fromhex(colors[left + 1][1:])
+    return tuple(
+        round(x + (y - x) * (location - left)) for x, y in zip(a, b, strict=True)
+    )
+
+
+@lru_cache(maxsize=2048)
+def spectrum(step: int, brightness=1.0, colors=PALETTES["Lagoon"]) -> str:
+    """Quantize shared colors to limit the terminal traffic over SSH."""
     return "#" + "".join(
-        f"{round((a + distance * (b - a)) * brightness):02x}"
-        for a, b in zip(stops[start], stops[start + 1], strict=True)
+        f"{round(c * brightness):02x}" for c in gradient(colors, step / 32)
     )
 
 
@@ -61,10 +69,10 @@ def sides(left: Text, right: Text, width: int) -> Text:
     return left.append_text(right)
 
 
-def small_logo() -> Text:
+def small_logo(colors=PALETTES["Lagoon"]) -> Text:
     mark = Text()
     for i, char in enumerate("⠙⠳⢸⢹⣸⣸⢸⢸⢻⢻⢻⢻⢹⠹"):
-        mark.append(char, style=f"bold {spectrum(round(i * 32 / 13))}")
+        mark.append(char, style=f"bold {spectrum(round(i * 32 / 13), colors=colors)}")
     return mark.append("  Fish Audio", style=f"bold {ICE}")
 
 
@@ -78,8 +86,6 @@ def voice_settings(label: str, model: str, rate: float, fmt: str, width: int) ->
         (gap, SLATE),
         (fmt.upper(), ICE),
     )
-    if label == "Default voice" and width - extra.cell_len < len(label):
-        label = "Default" if width - extra.cell_len >= 7 else "Auto"
     name = cropped(label, max(1, width - extra.cell_len), f"bold {ICE}")
     name.append_text(extra)
     name.truncate(max(1, width), overflow="ellipsis")

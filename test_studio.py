@@ -15,8 +15,17 @@ from textual import events
 
 from fish_audio_cli import main, takes
 from fish_audio_cli.api import Fish
+from fish_audio_cli.appearance import Appearance
 from fish_audio_cli.library import Editor, Library
 from fish_audio_cli.player import TakeCard, timestamp, waveform
+from fish_audio_cli.preferences import (
+    DEFAULT_LOOK,
+    PALETTES,
+    Voice,
+    WhaleStyle,
+    config_dir,
+)
+from fish_audio_cli.scene import WhaleView
 from fish_audio_cli.studio import Studio
 from fish_audio_cli.takes import Waveform, decode, recordings
 
@@ -186,8 +195,8 @@ async def test_multiline_or_library_shortcuts_cannot_unmask_key(studio):
     async with app.run_test() as pilot:
         await submit(pilot, "/login")
         app.fill("masked-test-key")
-        await pilot.press("ctrl+g", "ctrl+t", "ctrl+o", "ctrl+p")
-        assert not isinstance(app.screen, (Editor, Library))
+        await pilot.press("ctrl+g", "ctrl+t", "ctrl+o", "ctrl+p", "f4")
+        assert app.screen is app.workbench
         assert not requests and not app.history and app.prompt.password
         assert "masked-test-key" not in app.export_screenshot()
         await pilot.press("escape")
@@ -309,12 +318,13 @@ async def test_player_and_camera_share_one_playback(studio, monkeypatch):
     app, requests, played = studio
     app.autoplay = False
     started = asyncio.Event()
+    finished = asyncio.Event()
 
     async def wait_for_stop(path, notify):
         played.append(path)
         notify("Playing")
         started.set()
-        await asyncio.Future()
+        await finished.wait()
 
     monkeypatch.setattr(app.output, "send", wait_for_stop)
     async with app.run_test(size=(100, 30)) as pilot:
@@ -340,7 +350,15 @@ async def test_player_and_camera_share_one_playback(studio, monkeypatch):
         await pilot.pause(0.1)
         assert app.screen.bar.display
         assert len(requests) == 1 and len(played) == 2
-        await pilot.press("ctrl+p", "escape")
+        await pilot.press("f4", "right")
+        assert isinstance(app.screen, Appearance)
+        finished.set()
+        await app.workers.wait_for_complete()
+        await pilot.press("enter")
+        assert isinstance(app.screen, Cinema)
+        assert not app.screen.bar.display and not app.screen.view.playing
+        assert app.screen.view.look.colors == PALETTES["Sunset"]
+        await pilot.press("escape")
         assert app.prompt.value == "My draft"
 
 
@@ -401,3 +419,129 @@ async def test_timeout_leaves_no_file_or_automatic_retry(tmp_path):
         await api.speak("Test", None, "drama-3", 1, tmp_path / "test.mp3")
     assert attempts == ["drama-3"]
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_same_voice_through_repeats_model_switches_and_restart(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    received = []
+
+    def handle(request):
+        payload = json.loads(request.content)
+        received.append((request.headers["model"], payload["reference_id"]))
+        return httpx.Response(200, content=tone())
+
+    api = Fish("test", httpx.MockTransport(handle))
+    first = Studio(api)
+    first.autoplay = False
+    first.fmt = "wav"
+    async with first.run_test() as pilot:
+        await submit(pilot, "One.")
+        await submit(pilot, "/again")
+        await submit(pilot, "/voice studio-voice")
+        await submit(pilot, "/voice 3")  # No search results, keep current choice.
+        await submit(pilot, "/voice not an id")
+        assert first.voice == "studio-voice"
+        await submit(pilot, "Two.")
+        await submit(pilot, "/model s3 pro")
+        await submit(pilot, "/again")
+        await submit(pilot, "/model drama 3")
+        await submit(pilot, "/again")
+    second = Studio(api)
+    second.autoplay = False
+    second.fmt = "wav"
+    async with second.run_test() as pilot:
+        assert second.voice == "studio-voice"
+        await submit(pilot, "Three.")
+        await submit(pilot, "/voice default")
+        assert Voice.load() == Voice()
+        await submit(pilot, "/again")
+    assert received == [
+        ("s3-pro-free", Voice.id),
+        ("s3-pro-free", Voice.id),
+        ("s3-pro-free", "studio-voice"),
+        ("s3-pro", "studio-voice"),
+        ("drama-3", "studio-voice"),
+        ("s3-pro-free", "studio-voice"),
+        ("s3-pro-free", Voice.id),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_whale_editor_previews_without_touching_draft_or_voice(studio):
+    app, requests, _ = studio
+    async with app.run_test(size=(106, 30)) as pilot:
+        await submit(pilot, "/voice steady")
+        app.fill("Keep this draft")
+        await pilot.press("f4", "right", "down", "w", "s", "c")
+        editor = app.screen
+        assert isinstance(editor, Appearance)
+        assert editor.look == WhaleStyle(PALETTES["Sunset"], "Glass", False, False)
+        assert editor.hexes.has_focus
+        editor.hexes.value = "#ff7 abc,#0044ff"
+        await pilot.pause()
+        custom = WhaleStyle(("#ffff77", "#aabbcc", "#0044ff"), "Glass", False, False)
+        assert editor.view.look == custom
+        assert app.look == DEFAULT_LOOK and not (config_dir() / "whale.json").exists()
+        await pilot.press("enter")
+        assert app.screen is app.workbench
+        assert app.prompt.value == "Keep this draft" and app.prompt.has_focus
+        assert all(view.look == custom for view in app.query(WhaleView))
+        assert app.look == WhaleStyle.load() == custom
+        await pilot.press("f4", "r")
+        assert app.screen.look.colors == custom.colors[::-1]
+        await pilot.press("c")
+        app.screen.hexes.value = "#oops"
+        await pilot.press("enter")
+        assert app.screen.hexes.has_focus and WhaleStyle.load() == custom
+        await pilot.press("escape", "escape")
+        assert app.screen is app.workbench and app.look == custom
+        assert app.prompt.value == "Keep this draft" and not requests
+    reopened = Studio(Fish(""))
+    assert reopened.look == custom and reopened.voice == "steady"
+
+
+@pytest.mark.asyncio
+async def test_theme_commands_and_recall_last_custom_gradient(studio):
+    app, requests, _ = studio
+    async with app.run_test() as pilot:
+        await submit(pilot, "/gradient #FC3 #c48")
+        custom = app.look
+        assert custom.name == "Custom" and custom.colors == ("#ffcc33", "#cc4488")
+        await submit(pilot, "/theme lagoon")
+        assert app.look.name == "Lagoon"
+        await submit(pilot, "/theme")
+        await pilot.press("left")
+        assert app.screen.look == custom
+        await pilot.press("escape")
+        assert WhaleStyle.load().name == "Lagoon"
+        await submit(pilot, "/theme custom")
+        assert WhaleStyle.load() == custom
+        await submit(pilot, "/theme #f00")
+        assert app.look == WhaleStyle.load() == custom
+        await pilot.press("f4", "0", "enter")
+        assert app.look == WhaleStyle.load() == DEFAULT_LOOK
+        assert not requests
+
+
+@pytest.mark.asyncio
+async def test_whale_editor_sizes_and_shortcuts(studio):
+    app, _, _ = studio
+    async with app.run_test() as pilot:
+        await pilot.press("f4")
+        for w, h in [(32, 10), (48, 16), (80, 24), (125, 31)]:
+            await pilot.resize_terminal(w, h)
+            await pilot.pause()
+            editor = app.screen
+            assert editor.view.size.height >= 4
+            keys = editor.query_one("#style-keys")
+            assert "c " in str(keys.content)
+            assert keys.region.bottom <= h
+            await pilot.press("c")
+            assert editor.hexes.region.right <= w
+            await pilot.press("escape")
+            assert not editor.hexes.has_focus
+        await pilot.press("escape")
+        assert app.screen is app.workbench

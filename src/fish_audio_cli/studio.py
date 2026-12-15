@@ -14,6 +14,7 @@ from textual.widgets import Input, Static
 from textual.worker import Worker
 
 from .api import FORMATS, MODELS, destination, model_id, speed
+from .appearance import Appearance, custom_look
 from .auth import login, logout
 from .brand import (
     CORAL,
@@ -35,6 +36,7 @@ from .commands import CHOICES, COMMANDS, completions
 from .library import Editor, Library
 from .playback import Output
 from .player import TakeCard
+from .preferences import DEFAULT_LOOK, Voice, WhaleStyle
 from .scene import Cinema, WhaleView
 from .takes import Take, recordings
 
@@ -73,6 +75,7 @@ class Studio(App):
         ("escape", "cancel", "Cancel"),
         ("f2", "whale", "Whale camera"),
         ("f3", "motion", "Pause or resume whale"),
+        ("f4", "appearance", "Whale style"),
         ("ctrl+p", "replay", "Play"),
         ("ctrl+t", "takes", "Takes"),
         ("ctrl+g", "editor", "Script editor"),
@@ -88,8 +91,18 @@ class Studio(App):
         self.autoplay = True
         self.output = Output()
         self.model = MODELS[0]
-        self.voice = None
-        self.label = "Default voice"
+        self.startup_warnings = []
+        try:
+            saved = Voice.load()
+        except (ValueError, OSError) as exc:
+            saved = Voice()
+            self.startup_warnings.append(f"{exc} Using {saved.name}.")
+        self.voice, self.label = saved.id, saved.name
+        try:
+            self.look = WhaleStyle.load()
+        except (ValueError, OSError) as exc:
+            self.look = DEFAULT_LOOK
+            self.startup_warnings.append(f"{exc} Using {self.look.name}.")
         self.rate = 1
         self.fmt = "mp3"
         self.results = []
@@ -108,10 +121,10 @@ class Studio(App):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="stage"):
-            yield WhaleView(id="logo")
+            yield WhaleView(id="logo", look=self.look)
             yield Static(id="mast")
             with VerticalScroll(id="feed", can_focus=False):
-                yield WhaleView(id="monitor", monitor=True)
+                yield WhaleView(id="monitor", monitor=True, look=self.look)
             with Vertical(id="dock"):
                 yield Static(id="palette")
                 yield Static(id="activity")
@@ -133,6 +146,8 @@ class Studio(App):
         self.resize_studio()
         self.menu()
         self.timer = self.set_interval(1 / 15, self.tick, pause=True)
+        for warning in self.startup_warnings:
+            self.notify(warning, severity="warning", markup=False)
 
     def tick(self):
         if self.active_card and self.active_card.is_mounted:
@@ -165,6 +180,31 @@ class Studio(App):
             self.push_screen(
                 Cinema(self.workbench.query_one("#logo", WhaleView)), self.back
             )
+
+    def action_appearance(self):
+        if self.prompt.password or (
+            self.screen is not self.workbench and not isinstance(self.screen, Cinema)
+        ):
+            return
+        self.push_screen(
+            Appearance(self.workbench.query_one("#logo", WhaleView)), self.apply_look
+        )
+
+    def apply_look(self, look):
+        if look is not None:
+            self.look = look
+            for view in self.workbench.query(WhaleView):
+                view.look = look
+                view.draw()
+            if isinstance(self.screen, Cinema):
+                self.screen.view.look = look
+                self.screen.view.draw()
+            self.status()
+        if isinstance(self.screen, Cinema):
+            # A take may have ended while the appearance screen covered the player.
+            self.screen.track(self.active_card)
+        elif self.screen is self.workbench:
+            self.back()
 
     def back(self, _result=None):
         self.monitor.paused = self.workbench.query_one("#logo", WhaleView).paused
@@ -240,7 +280,7 @@ class Studio(App):
         brand = (
             Text("≋  Fish Audio", style=f"bold {MINT}")
             if self.compact
-            else small_logo()
+            else small_logo(self.look.colors)
         )
         if width > 56 and not self.compact:
             brand.append("  /  ", style=SLATE).append("Studio", style=MUTED)
@@ -268,9 +308,19 @@ class Studio(App):
         else:
             hints = [("/", "commands")]
             if self.workbench.has_class("session"):
-                hints += [("ctrl+p", "replay"), ("ctrl+o", "model"), ("ctrl+g", "edit")]
+                hints += [
+                    ("ctrl+p", "replay"),
+                    ("ctrl+o", "model"),
+                    ("ctrl+g", "edit"),
+                    ("f4", "style"),
+                ]
             else:
-                hints += [("ctrl+t", "takes"), ("ctrl+g", "editor"), ("f2", "whale")]
+                hints += [
+                    ("ctrl+t", "takes"),
+                    ("f2", "whale"),
+                    ("f4", "style"),
+                    ("ctrl+g", "editor"),
+                ]
             hints.append(("ctrl+q", "quit"))
             if self.api.key:
                 right.append("● ", style=MINT).append("Signed in", style=MUTED)
@@ -293,7 +343,7 @@ class Studio(App):
     def log_line(self, message, color=MUTED):
         self.present(Static(Text(message, style=color), classes="notice"))
 
-    @on(Input.Changed)
+    @on(Input.Changed, "Prompt")
     def menu(self):
         value = self.prompt.value
         self.selected = 0
@@ -440,7 +490,7 @@ class Studio(App):
             self.fill("")
             self.start(script, literal=True)
 
-    @on(Input.Submitted)
+    @on(Input.Submitted, "Prompt")
     def submit(self):
         if self.job:
             return
@@ -469,6 +519,9 @@ class Studio(App):
         self.index = len(self.history)
         if line == "/whale":
             self.action_whale()
+            return
+        if line in ("/theme", "/gradient"):
+            self.action_appearance()
             return
         if line == "/login":
             self.fill("")
@@ -603,6 +656,11 @@ class Studio(App):
         if cmd == "/quit":
             self.exit()
             return
+        if cmd in ("/theme", "/gradient"):
+            look = custom_look(self.look, arg)
+            look.save()
+            self.apply_look(look)
+            return
         if cmd == "/clear":
             await self.workbench.query_one("#feed").remove_children(Static)
             self.workbench.remove_class("session")
@@ -628,15 +686,15 @@ class Studio(App):
                 )
             return
         if cmd == "/voice" and arg:
-            if arg == "default":
-                self.voice, self.label = None, "Default voice"
-            elif arg.isdigit() and len(arg) < 4:
+            if arg.isdigit() and len(arg) < 4:
                 if not 1 <= int(arg) <= len(self.results):
                     raise ValueError("Choose a number from /voices.")
-                self.voice, self.label = self.results[int(arg) - 1]
+                choice = Voice(*self.results[int(arg) - 1])
             else:
-                self.voice = self.label = arg
-            self.log_line("Voice  ·  " + self.label, MINT)
+                choice = Voice.from_id(arg)
+            choice.save()
+            self.voice, self.label = choice.id, choice.name
+            self.log_line("Voice saved  ·  " + self.label, MINT)
         elif cmd == "/model" and model_id(arg) in MODELS:
             self.model = model_id(arg)
             self.log_line(

@@ -8,6 +8,7 @@ import httpx
 
 from .api import MODELS, Fish, destination, model_id, speed
 from .auth import load_key, login, logout
+from .preferences import Voice
 
 
 def main():
@@ -21,7 +22,7 @@ def main():
     say = sub.add_parser("say", help="Generate speech")
     say.add_argument("text", help="Script, or - for stdin")
     say.add_argument("-o", "--output", type=Path)
-    say.add_argument("--voice")
+    say.add_argument("--voice", help="Override the saved voice ID for this take only")
     say.add_argument(
         "--model",
         type=model_id,
@@ -39,6 +40,10 @@ def main():
     sub.add_parser("play", help="Play a saved recording").add_argument(
         "file", type=Path
     )
+    voice = sub.add_parser(
+        "voice", help="Show or save the voice shared with the studio"
+    )
+    voice.add_argument("id", nargs="?", help="Voice ID or default for Hannah")
     voices = sub.add_parser("voices", help="Find voices")
     voices.add_argument("query", nargs="?", default="")
     voices.add_argument("--mine", action="store_true")
@@ -46,7 +51,7 @@ def main():
         "file", type=Path
     )
     args = parser.parse_args()
-    api = Fish("" if args.command in ("login", "logout") else load_key())
+    api = Fish("" if args.command in ("login", "logout", "voice") else load_key())
     if not args.command:
         from .studio import Studio
 
@@ -76,7 +81,7 @@ def main():
             path = asyncio.run(
                 api.speak(
                     text,
-                    args.voice,
+                    (Voice.from_id(args.voice) if args.voice else Voice.load()).id,
                     args.model,
                     args.speed,
                     args.output or destination("mp3"),
@@ -87,6 +92,13 @@ def main():
                 from .playback import play_once
 
                 asyncio.run(play_once(path))
+        elif args.command == "voice":
+            if args.id:
+                choice = Voice.from_id(args.id)
+                choice.save()
+            else:
+                choice = Voice.load()
+            print(f"{choice.name}  ·  {choice.id}")
         elif args.command == "voices":
             for identifier, title in asyncio.run(
                 api.voices("--mine" if args.mine else args.query)

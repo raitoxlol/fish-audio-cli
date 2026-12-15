@@ -10,6 +10,7 @@ import pytest
 from fish_audio_cli import auth, main, playback
 from fish_audio_cli.api import Fish
 from fish_audio_cli.ocean import render
+from fish_audio_cli.preferences import Voice
 from fish_audio_cli.scene import Cinema, WhaleView
 from fish_audio_cli.studio import Studio
 
@@ -81,6 +82,9 @@ async def test_workflow(tmp_path, monkeypatch, keyring):
         await pilot.press("enter")
         await pilot.pause()
         assert app.label == "River"
+        assert Voice.load() == Voice("abc", "River")
+        restarted = Studio(Fish(""))
+        assert (restarted.voice, restarted.label) == ("abc", "River")
         await send("こんにちは")
         assert len(requests) == 2
         assert requests[0].url.params["self"] == "true"

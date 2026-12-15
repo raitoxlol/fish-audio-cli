@@ -4,8 +4,12 @@ from math import cos, sin, tau
 
 import numpy as np
 
+from .brand import gradient
+from .preferences import PALETTES
+
 ORBIT_SECONDS = 16
 WATER = (11, 17, 32)
+SAMPLES = 4
 
 # Centre x, top and bottom of the 16-unit strokes in the 512-unit mark.
 # Reference: https://fish.audio/ navigation icon. The two levels are separate
@@ -37,7 +41,7 @@ LOWER = (
 )
 
 
-def _capsule(x, y, depth, top, bottom, angle, lower, shine, tint):
+def _capsule(x, y, depth, top, bottom, angle, lower, shine, color):
     """Intersect parallel view rays with a cylinder and its spherical caps."""
     cp, sp = cos(angle), sin(angle)
     # Screen space offsets from the centre line. At each x the section is
@@ -53,28 +57,16 @@ def _capsule(x, y, depth, top, bottom, angle, lower, shine, tint):
     key = np.maximum(0, -0.56 * nx + 0.48 * ny + 0.67 * nz)
     spec = np.maximum(0, -0.42 * nx + 0.3 * ny + 0.85 * nz) ** 18
     rim = (1 - nz) ** 2
-    # Mint highlights on the tail, cool blue along the back and violet
-    # at the nose. Shade the separate belly strokes through deeper water.
-    brightness = 0.46 + 0.48 * key + 0.13 * shine
-    base = (
-        (50 + 102 * tint**3, 196 - 81 * tint, 191 + 61 * tint)
-        if lower
-        else (68 + 117 * tint**3, 264 - 96 * tint, 212 + 63 * tint)
-    )
-    rgb = np.stack(
-        [
-            brightness * base[0] + spec * 128 + rim * 55,
-            brightness * base[1] + spec * 85 + rim * 95,
-            brightness * base[2] + spec * 80 + rim * 128,
-        ],
-        axis=-1,
-    )
+    # Keep the underside distinct from the upper strokes, even for custom colors.
+    brightness = (0.60 + 0.40 * key + 0.10 * shine) * (0.66 if lower else 1)
+    highlight = spec * (54 if lower else 86) + rim * 42
+    rgb = np.stack([brightness * channel + highlight for channel in color], axis=-1)
     return inside >= 0, z, rgb
 
 
-def render(width, height, seconds=0.0, yaw=0.0, pitch=0.10, levels=()):
+def raster(width, height, seconds, yaw, pitch, levels, colors):
     """Perspective per stroke, depth-tested at four samples per pixel axis."""
-    samples = 4
+    samples = SAMPLES
     h, w = height * samples, width * samples
     # Allow for the closest bar growing under perspective. Keep the
     # framing stable when the camera passes through the head-on view.
@@ -114,15 +106,28 @@ def render(width, height, seconds=0.0, yaw=0.0, pitch=0.10, levels=()):
                 pitch,
                 group is LOWER,
                 cos(phase * 2 + x * 0.014) + 4 * level,
-                (cx - 46) / 419,
+                gradient(colors, (cx - 46) / 419),
             )
             region = zbuffer[:, start:end]
             visible = inside & (z > region)
             region[visible] = z[visible]
             image[:, start:end][visible] = rgb[visible]
+    return image.clip(0, 255).astype(np.uint8), np.isfinite(zbuffer)
+
+
+def render(
+    width,
+    height,
+    seconds=0.0,
+    yaw=0.0,
+    pitch=0.10,
+    levels=(),
+    colors=PALETTES["Lagoon"],
+):
+    """Downsample the full projection for the softer glass finish."""
+    image, _ = raster(width, height, seconds, yaw, pitch, levels, colors)
     return (
-        image.clip(0, 255)
-        .reshape(height, samples, width, samples, 3)
+        image.reshape(height, SAMPLES, width, SAMPLES, 3)
         .mean(axis=(1, 3))
         .round()
         .astype(np.uint8)

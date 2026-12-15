@@ -1,11 +1,12 @@
 """Command names, completions and descriptions shown in the studio."""
 
 from .api import FORMATS, MODELS, model_id
+from .preferences import Voice
 
 COMMANDS = {
     "/model": "Switch speech model",
     "/voices": "Find voices by name or --mine",
-    "/voice": "Choose a result, ID or default voice",
+    "/voice": "Remember a voice by number, ID or default",
     "/speed": "Speaking rate from 0.5 to 2",
     "/format": "Choose MP3, WAV or Opus",
     "/takes": "Browse recordings and compare takes",
@@ -17,6 +18,7 @@ COMMANDS = {
     "/output": "Route sound to this host or a paired Mac",
     "/transcribe": "Transcribe a local audio file",
     "/whale": "Open the full-screen whale camera",
+    "/theme": "Whale style · presets or 2–5 hex colors",
     "/login": "Sign in with an API key",
     "/logout": "Remove the saved API key",
     "/clear": "Return to the welcome screen",
@@ -53,7 +55,7 @@ def completions(value, results):
             str(i): f"{title}  ·  {voice_id}"
             for i, (voice_id, title) in enumerate(results, 1)
         }
-        choices["default"] = "Let the model choose"
+        choices["default"] = f"{Voice.name}  ·  Studio default"
     else:
         choices = CHOICES.get(cmd, {})
     prefix = "-".join(arg.lower().split()) if cmd == "/model" else arg
