@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import sys
 from getpass import getpass
+from importlib.metadata import version
 from pathlib import Path
 
 import httpx
@@ -15,6 +16,9 @@ from .preferences import SpeechModel, Voice
 def main():
     parser = argparse.ArgumentParser(
         description="Launch Fish Audio Studio, or use a command below."
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {version('fish-audio-cli')}"
     )
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("login", help="Verify an API key and save it to the system keyring")

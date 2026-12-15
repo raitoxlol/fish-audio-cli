@@ -1,16 +1,29 @@
 # Fish Audio Studio
 
+Write a line, hear it aloud, then compare two takes without leaving your terminal. Keep the same voice across models, review waveforms and replay saved audio offline.
+
+An independent client for [Fish Audio](https://fish.audio/). The official CLI is [`fa`](https://github.com/fishaudio/fish-audio-cli).
+
 ![Fish Audio Studio with its 3D whale and speech prompt](docs/studio.png)
 
-Write a script, hear the performance, then compare takes without leaving your terminal. The studio runs on Python 3.11+. Use [uv](https://docs.astral.sh/uv/) to start it from this checkout.
+## Install
+
+Use [uv](https://docs.astral.sh/uv/) with Python 3.11 or later. The [v0.1.0 release](https://github.com/raitoxlol/fish-audio-cli/releases/tag/v0.1.0) includes a wheel, a source archive and SHA-256 checksums.
 
 ```sh
-uv run fish-audio
+uv tool install https://github.com/raitoxlol/fish-audio-cli/releases/download/v0.1.0/fish_audio_cli-0.1.0-py3-none-any.whl
+fish-audio
 ```
 
-For a standalone install, run `uv tool install .`. Use a true-color terminal with a font that includes Braille and block characters. Install mpv, ffplay or afplay for local sound. FFmpeg enables waveform and duration analysis. Playback works without it for formats supported by your player.
+If your shell can't find `fish-audio`, run `uv tool update-shell` and restart your terminal. Check the install with `fish-audio --version`.
 
-1. Open `fish-audio`. Enter `/login`, press Enter, then paste a [Fish Audio API key](https://fish.audio/app/api-keys) into the masked prompt. The app verifies the key and remembers it in the system keyring.
+Use a true-color terminal with a font that includes Braille and block characters. Install mpv, ffplay or afplay for local sound. FFmpeg enables waveform and duration analysis. Playback works without it for formats supported by your player.
+
+## First take
+
+Try **F2** for the whale camera or **F4** for the gradient editor without an account. For speech, you'll need a [Fish Audio API key](https://fish.audio/app/api-keys).
+
+1. Open `fish-audio`. Type `/login`, press Enter, then paste your API key into the masked prompt. The app verifies the key and saves it to the Linux keyring when available. Otherwise the studio keeps it for this session. See [Sign-in](#sign-in) for other options.
 2. Type a line and press Enter. Fish Audio receives the text and generates an MP3 using [Hannah](https://fish.audio/m/9a9cf47702da476aa4629e2506d4a857) and `s3-pro-free` on first use. Other models and transcription may consume API credit. See [Fish Audio's quickstart](https://docs.fish.audio/developer-guide/getting-started/quickstart).
 3. New takes play automatically. Press **Ctrl+P** to replay or stop the current recording. Files stay in `./takes` under the launch directory.
 
@@ -127,4 +140,4 @@ fish-audio transcribe narration.wav > transcript.txt
 
 ## Development
 
-Run `uv run pytest`, `uv run ruff check` and `uv build`. Tests use mock HTTP responses, generated PCM samples and headless terminal input. They require no account or API credit. The decode test runs when FFmpeg is installed.
+From a checkout, run `uv run fish-audio` to open the studio. Run `uv run pytest`, `uv run ruff check` and `uv build` to test and package it. Tests use mock HTTP responses, generated PCM samples and headless terminal input. They require no account or API credit. The decode test runs when FFmpeg is installed.

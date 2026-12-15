@@ -1,6 +1,9 @@
 [project]
 name = "fish-audio-cli"
 version = "0.1.0"
+description = "An independent terminal studio for generating, playing and comparing speech with Fish Audio."
+readme = "README.md"
+keywords = ["fish-audio", "text-to-speech", "terminal", "tui"]
 requires-python = ">=3.11"
 dependencies = [
     "textual>=5,<10",
@@ -8,12 +11,20 @@ dependencies = [
     "numpy>=2.2,<3",
 ]
 
+[project.urls]
+Repository = "https://github.com/raitoxlol/fish-audio-cli"
+Releases = "https://github.com/raitoxlol/fish-audio-cli/releases"
+Issues = "https://github.com/raitoxlol/fish-audio-cli/issues"
+
 [project.scripts]
 fish-audio = "fish_audio_cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13,<0.14"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+source-include = ["docs/*.png", "conftest.py", "test_*.py", "uv.lock"]
 
 [dependency-groups]
 dev = [

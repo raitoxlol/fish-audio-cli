@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sys
+import tomllib
 from pathlib import Path
 
 import httpx
@@ -35,6 +36,18 @@ def keyring(monkeypatch):
     monkeypatch.setattr(playback, "mac_host", lambda: None)
     monkeypatch.setattr(auth, "_keyring", fake)
     return store
+
+
+async def test_version_matches_package_without_accessing_keyring(monkeypatch, capsys):
+    project = tomllib.loads(Path(__file__).with_name("pyproject.toml").read_text())
+    monkeypatch.setattr(sys, "argv", ["fish-audio", "--version"])
+    monkeypatch.setattr("fish_audio_cli.load_key", lambda: pytest.fail("key lookup"))
+    with pytest.raises(SystemExit) as result:
+        main()
+    assert result.value.code == 0
+    assert (
+        capsys.readouterr().out.strip() == f"fish-audio {project['project']['version']}"
+    )
 
 
 async def test_workflow(tmp_path, monkeypatch, keyring):
