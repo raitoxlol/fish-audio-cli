@@ -10,13 +10,19 @@ import httpx
 MODELS = (
     "s3-pro-free",
     "s3-pro",
+    "drama-3",
     "s2.1-pro-free",
     "s2.1-pro",
     "s2-pro",
     "s1",
-    "drama-3",
 )
 FORMATS = ("mp3", "wav", "opus")
+
+
+def model_id(value: str) -> str:
+    """Resolve friendly names without sending an unknown ID to the API."""
+    name = "-".join(value.lower().split())
+    return {"s3": "s3-pro-free", "s3-free": "s3-pro-free"}.get(name, name)
 
 
 def speed(value):
@@ -128,6 +134,10 @@ class Fish:
                         raise ValueError("Fish Audio returned empty audio.")
                     output.flush()
                     os.link(part, path)
+                except httpx.TimeoutException as exc:
+                    raise ValueError(
+                        f"Fish Audio timed out on {model}. No take was saved."
+                    ) from exc
                 finally:
                     part.unlink(missing_ok=True)
         return path

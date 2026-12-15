@@ -37,7 +37,7 @@ LOWER = (
 )
 
 
-def _capsule(x, y, depth, top, bottom, angle, lower, shine):
+def _capsule(x, y, depth, top, bottom, angle, lower, shine, tint):
     """Intersect parallel view rays with a cylinder and its spherical caps."""
     cp, sp = cos(angle), sin(angle)
     # Screen space offsets from the centre line. At each x the section is
@@ -53,20 +53,26 @@ def _capsule(x, y, depth, top, bottom, angle, lower, shine):
     key = np.maximum(0, -0.56 * nx + 0.48 * ny + 0.67 * nz)
     spec = np.maximum(0, -0.42 * nx + 0.3 * ny + 0.85 * nz) ** 18
     rim = (1 - nz) ** 2
-    brightness = 0.49 + 0.47 * key + 0.10 * shine
-    base = (118, 145, 172) if lower else (229, 244, 255)
+    # Mint highlights on the tail, cool blue along the back and violet
+    # at the nose. Shade the separate belly strokes through deeper water.
+    brightness = 0.46 + 0.48 * key + 0.13 * shine
+    base = (
+        (50 + 102 * tint**3, 196 - 81 * tint, 191 + 61 * tint)
+        if lower
+        else (68 + 117 * tint**3, 264 - 96 * tint, 212 + 63 * tint)
+    )
     rgb = np.stack(
         [
-            brightness * base[0] + spec * 72 + rim * 24,
-            brightness * base[1] + spec * 66 + rim * 86,
-            brightness * base[2] + spec * 54 + rim * 109,
+            brightness * base[0] + spec * 128 + rim * 55,
+            brightness * base[1] + spec * 85 + rim * 95,
+            brightness * base[2] + spec * 80 + rim * 128,
         ],
         axis=-1,
     )
     return inside >= 0, z, rgb
 
 
-def render(width, height, seconds=0.0, yaw=0.0, pitch=0.10):
+def render(width, height, seconds=0.0, yaw=0.0, pitch=0.10, levels=()):
     """Perspective per stroke, depth-tested at four samples per pixel axis."""
     samples = 4
     h, w = height * samples, width * samples
@@ -84,6 +90,9 @@ def render(width, height, seconds=0.0, yaw=0.0, pitch=0.10):
             x = cx - 255.5
             # A shallow travelling wave passes from the head toward the tail.
             rise = sin(phase * 3 + x * 0.015) * (2.5 - 0.007 * x)
+            # Each column picks up the voice slightly after its neighbour.
+            level = levels[round((cx - 46) / 32)] if levels else 0
+            rise += 5 * level
             u = x * cos(yaw)
             v = x * sin(yaw) * sin(pitch)
             depth = -x * sin(yaw) * cos(pitch)
@@ -104,7 +113,8 @@ def render(width, height, seconds=0.0, yaw=0.0, pitch=0.10):
                 255.5 - bottom + 8 + rise,
                 pitch,
                 group is LOWER,
-                cos(phase * 2 + x * 0.014),
+                cos(phase * 2 + x * 0.014) + 4 * level,
+                (cx - 46) / 419,
             )
             region = zbuffer[:, start:end]
             visible = inside & (z > region)

@@ -65,6 +65,7 @@ async def test_workflow(tmp_path, monkeypatch, keyring):
             app.fill(value)
             await pilot.pause()
             await pilot.press("enter")
+            await app.workers.wait_for_complete()
             await pilot.pause()
             assert app.job is None
 
@@ -103,6 +104,7 @@ async def test_workflow(tmp_path, monkeypatch, keyring):
         await send("save only")
         assert len(played) == 1
         await pilot.press("ctrl+p")
+        await app.workers.wait_for_complete()
         await pilot.pause()
         assert len(played) == 2 and played[-1].suffix == ".wav"
         await send("/logout")

@@ -9,14 +9,17 @@ import numpy as np
 from rich.color import Color
 from rich.segment import Segment
 from rich.style import Style
+from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
 from textual.screen import ModalScreen
 from textual.strip import Strip
 from textual.widget import Widget
+from textual.widgets import Static
 
-from .brand import ICE, MUTED
+from .brand import DOTS, ICE, IRIS, MINT, MUTED, SKY, cropped, sides, spectrum
 from .ocean import ORBIT_SECONDS, WATER, render
+from .player import timestamp, waveform
 
 BACKGROUND = "#0b1120"
 CANVAS = Style(bgcolor=BACKGROUND)
@@ -59,15 +62,72 @@ def _plankton(width, rows, t, yaw):
     return dust
 
 
-def strips(width, rows, t, yaw, pitch):
-    image = render(width, 2 * rows, t, yaw, pitch)
+@lru_cache(maxsize=4096)
+def _spray(bits, color):
+    return Segment(chr(0x2800 + bits), Style(color=color, bgcolor=BACKGROUND))
+
+
+def _surface(width, rows, t, yaw):
+    """Trace five gently intersecting swells beneath the mark, at 2×4 dots per cell."""
+    brightness = (0.40, 0.55, 0.84, 0.49, 0.28)
+    field = {}
+    for col in range(2 * width):
+        x = col / (2 * width) * 2 - 1
+        edge = abs(x) ** 2
+        # The crest rises toward the edges, leaving a quiet centre.
+        for layer in range(len(brightness)):
+            phase = x * 6 + layer * 0.52 + yaw * 0.4
+            swing = sin(phase + t * 0.62) + 0.48 * cos(x * 11 - t * 0.8 + layer * 0.7)
+            height = (
+                4 * rows - 9 + (layer - 2) * 1.7 - 7 * edge + swing * (1.5 + 5 * edge)
+            )
+            y = min(4 * rows - 1, max(0, int(height)))
+            key = (y // 4, col // 2)
+            old, tone = field.get(key, (0, 4))
+            field[key] = (
+                old | DOTS[col % 2][y % 4],
+                min((tone, layer), key=lambda n: abs(n - 2)),
+            )
+    return {
+        (row, x): _spray(bits, spectrum(round(32 * x / (width - 1)), brightness[tone]))
+        for (row, x), (bits, tone) in field.items()
+    }
+
+
+def _fine_strips(width, rows, t, yaw, pitch, levels):
+    """Keep gaps between strokes legible in a small terminal using eight dots per cell."""
+    image = render(2 * width, 4 * rows, t, yaw, pitch, levels)
+    cells = image.max(axis=-1).reshape(rows, 4, width, 2)
+    dots = np.array(DOTS).T[:, None, :]
+    masks = ((cells > 100) * dots).sum(axis=(1, 3)).tolist()
+    blank = Segment(" ", CANVAS)
+    return [
+        Strip(
+            [
+                _spray(mask, spectrum(round(x * 32 / (width - 1)))) if mask else blank
+                for x, mask in enumerate(line)
+            ],
+            width,
+        )
+        for line in masks
+    ]
+
+
+def strips(width, rows, t, yaw, pitch, levels=()):
+    if width < 42 or rows < 8:
+        return _fine_strips(width, rows, t, yaw, pitch, levels)
+    sea = rows >= 10 and width >= 42
+    reserve = min(4, rows // 5) if sea else 0
+    image = render(width, 2 * (rows - reserve), t, yaw, pitch, levels)
     # Quantize only after antialiasing. Index zero means open water.
     r, g, b = (image.astype(np.uint16) >> 3).transpose(2, 0, 1)
     codes = (r << 10) | (g << 5) | b
     codes[(image == WATER).all(axis=2)] = 0
     dust = _plankton(width, rows, t, yaw)
+    if sea:
+        dust.update(_surface(width, rows, t, yaw))
     lines = []
-    pixels = codes.tolist()
+    pixels = codes.tolist() + [[0] * width] * (reserve * 2)
     for y in range(rows):
         segments = []
         blank = 0
@@ -86,21 +146,28 @@ def strips(width, rows, t, yaw, pitch):
     return lines
 
 
-def _caption(width, cinema, paused):
+def _caption(width, cinema, paused, playing):
     if cinema:
         label = "space play" if paused else "space pause"
+        play = "ctrl+p stop" if playing else "ctrl+p replay"
         content = (
-            "← → orbit    ↑ ↓ tilt    " + label + "    esc back"
-            if width >= 50
+            f"← → orbit    ↑ ↓ tilt    {label}    {play}    esc back"
+            if width >= 66
+            else f"←→ ↑↓   {play}   esc"
+            if width >= 29
             else "← → ↑ ↓    esc back"
         )
         segments = [Segment(content, Style(color=MUTED, bgcolor=BACKGROUND))]
+    elif width >= 46:
+        segments = [
+            Segment("╶──   ", Style(color=MINT, bgcolor=BACKGROUND)),
+            Segment("F I S H", Style(color=ICE, bold=True, bgcolor=BACKGROUND)),
+            Segment("   A U D I O", Style(color=SKY, bold=True, bgcolor=BACKGROUND)),
+            Segment("   ──╴", Style(color=IRIS, bgcolor=BACKGROUND)),
+        ]
     else:
         segments = [
-            Segment(
-                "F I S H   A U D I O" if width >= 36 else "Fish Audio",
-                Style(color=ICE, bold=True, bgcolor=BACKGROUND),
-            )
+            Segment("Fish Audio", Style(color=ICE, bold=True, bgcolor=BACKGROUND))
         ]
     return next(
         iter(
@@ -117,9 +184,12 @@ def _caption(width, cinema, paused):
 
 
 class WhaleView(Widget):
-    def __init__(self, *, cinema=False, **kwargs):
+    def __init__(self, *, cinema=False, monitor=False, **kwargs):
         super().__init__(**kwargs)
         self.cinema = cinema
+        self.monitor = monitor
+        self.levels = ()
+        self.playing = False
         self.elapsed = 0.0
         self.orbit = 0.0
         self.yaw_offset = 0.0
@@ -163,15 +233,16 @@ class WhaleView(Widget):
         width, height = self.size
         if not width or not height:
             return
-        rows = min(height - 1, 34)
+        rows = min(height if self.monitor else height - 1, 34)
         w = min(width, 156)
         self.lines = []
-        if rows >= 4 and w >= 18:
+        if rows >= (7 if self.monitor else 4) and w >= 18:
             phase = self.elapsed * tau / ORBIT_SECONDS
             yaw = 0.62 * sin(phase) + self.yaw_offset + self.orbit
             pitch = 0.16 * cos(phase) + self.tilt
-            self.lines = strips(w, rows, self.elapsed, yaw, pitch)
-        self.lines.append(_caption(w, self.cinema, self.paused))
+            self.lines = strips(w, rows, self.elapsed, yaw, pitch, self.levels)
+        if not self.monitor:
+            self.lines.append(_caption(w, self.cinema, self.paused, self.playing))
         self.lines = list(
             Strip.align(
                 self.lines,
@@ -197,12 +268,39 @@ class Cinema(ModalScreen):
         super().__init__()
         self.home = home
         self.view = WhaleView(cinema=True)
+        self.bar = Static(id="soundtrack")
 
     def compose(self) -> ComposeResult:
         yield self.view
+        yield self.bar
 
     def on_mount(self):
         self.view.match_camera(self.home)
+
+    def track(self, card):
+        bar = self.bar
+        playing = bool(card and card.route)
+        self.view.levels = card.levels() if playing and not self.view.paused else ()
+        if playing != self.view.playing:
+            self.view.playing = playing
+            self.view.draw()
+        bar.display = playing and self.size.height >= 14
+        if not bar.display:
+            return
+        take = card.take
+        width = max(1, bar.content_size.width)
+        elapsed = card.elapsed
+        wave = take.waveform
+        length = f" / {timestamp(wave.seconds)}" if wave else ""
+        clock = Text(
+            timestamp(min(elapsed, wave.seconds) if wave else elapsed) + length,
+            style=MINT,
+        )
+        label = cropped("▶ " + take.title, width, ICE)
+        content = sides(label, clock, width)
+        if wave:
+            content.append("\n").append_text(waveform(wave, width, elapsed=elapsed))
+        bar.update(content)
 
     def on_key(self, event: events.Key):
         view = self.query_one(WhaleView)
@@ -217,6 +315,8 @@ class Cinema(ModalScreen):
             self.dismiss()
             event.stop()
             return
+        elif event.key == "ctrl+p":
+            self.app.action_replay()
         elif event.key == "space":
             view.paused = not view.paused
         elif event.key in ("left", "right"):

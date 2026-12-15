@@ -17,3 +17,4 @@ dist/
 takes/
 .pytest_cache/
 .ruff_cache/
+artifacts/

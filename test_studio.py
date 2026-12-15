@@ -1,0 +1,403 @@
+"""Studio acceptance tests use offline HTTP fixtures and never play real sound."""
+
+import asyncio
+import io
+import json
+import shutil
+import sys
+import wave
+from pathlib import Path
+
+import httpx
+import numpy as np
+import pytest
+from textual import events
+
+from fish_audio_cli import main, takes
+from fish_audio_cli.api import Fish
+from fish_audio_cli.library import Editor, Library
+from fish_audio_cli.player import TakeCard, timestamp, waveform
+from fish_audio_cli.studio import Studio
+from fish_audio_cli.takes import Waveform, decode, recordings
+
+
+def tone():
+    """A 250 ms burst, 250 ms of silence, then 500 ms of softer sound."""
+    samples = np.sin(np.arange(8000) * np.pi / 10) * 24000
+    samples[2000:4000] = 0
+    samples[4000:] *= 0.25
+    output = io.BytesIO()
+    with wave.open(output, "wb") as clip:
+        clip.setparams((1, 2, 8000, 0, "NONE", ""))
+        clip.writeframes(samples.astype("<i2").tobytes())
+    return output.getvalue()
+
+
+@pytest.fixture
+def studio(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    requests, played = [], []
+
+    async def fake_play(path, notify):
+        notify("Playing")
+        played.append(path)
+
+    def handle(request):
+        assert request.url.path == "/v1/tts"
+        requests.append((request.headers["model"], json.loads(request.content)["text"]))
+        return httpx.Response(200, content=tone())
+
+    app = Studio(Fish("sample", httpx.MockTransport(handle)))
+    app.fmt = "wav"
+    monkeypatch.setattr(app.output, "send", fake_play)
+    return app, requests, played
+
+
+async def submit(pilot, line):
+    pilot.app.fill(line)
+    await pilot.pause()
+    await pilot.press("enter")
+    await pilot.app.workers.wait_for_complete()
+    await pilot.pause()
+    assert pilot.app.job is None
+
+
+@pytest.mark.asyncio
+async def test_engine_shortcuts_and_repeat(studio):
+    app, requests, played = studio
+    async with app.run_test() as pilot:
+        app.fill("Hear the sea.")
+        await pilot.press("ctrl+o", "down", "escape")
+        assert app.model == "s3-pro-free"
+        assert app.prompt.value == "Hear the sea."
+        await pilot.press("ctrl+o", "down", "enter")
+        await pilot.pause()
+        assert app.model == "s3-pro"
+        assert app.prompt.value == "Hear the sea."
+        await submit(pilot, app.prompt.value)
+        await submit(pilot, "/model drama 3")
+        await submit(pilot, "/again")
+        await submit(pilot, "/model s3")
+        await submit(pilot, "/again")
+        assert requests == [
+            (m, "Hear the sea.") for m in ("s3-pro", "drama-3", "s3-pro-free")
+        ]
+        assert len(played) == 3
+        assert len(app.session) == 3
+        assert app.session[played[0]].model == "s3-pro"
+        assert app.session[played[-1]].model == "s3-pro-free"
+        assert all(p.is_file() for p in played)
+        # No transcript or credentials alongside saved audio.
+        assert set(Path("takes").iterdir()) == set(played)
+
+
+@pytest.mark.asyncio
+async def test_compare_by_recency_and_library(studio):
+    app, requests, played = studio
+    async with app.run_test(size=(92, 28)) as pilot:
+        await submit(pilot, "Older")
+        await submit(pilot, "Latest")
+        first, second = played
+        await submit(pilot, "/compare")
+        assert played[-2:] == [first, second]
+        await submit(pilot, "/compare 1 9")
+        assert len(played) == 4
+        app.fill("Keep my draft.")
+        await pilot.press("ctrl+t")
+        assert isinstance(app.screen, Library)
+        assert app.screen.takes[0].path == second
+        await pilot.press("space")
+        assert app.screen.pin == 0 and app.screen.index == 1
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert played[-2:] == [second, first]
+        assert len(requests) == 2
+        assert app.prompt.value == "Keep my draft."
+        assert [c.badge for c in app.query(TakeCard)][-2:] == ["A", "B"]
+        last = app.query(TakeCard).last()
+        feed = app.query_one("#feed")
+        assert last.region.bottom <= feed.region.bottom
+        assert last.region.y >= feed.region.y
+        await pilot.press("ctrl+t", "down", "e")
+        assert isinstance(app.screen, Editor) and app.screen.editor.text == "Older"
+        await pilot.press("escape")
+        assert app.prompt.value == "Keep my draft."
+
+
+@pytest.mark.asyncio
+async def test_multiline_paste_and_editor(studio):
+    app, requests, played = studio
+    async with app.run_test() as pilot:
+        app.fill("Intro ")
+        app.prompt.post_message(events.Paste("one\ntwo\nthree"))
+        await pilot.pause()
+        assert isinstance(app.screen, Editor)
+        assert app.screen.editor.text == "Intro one\ntwo\nthree"
+        assert not requests
+        await pilot.press("enter", "f", "o", "u", "r", "ctrl+s")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert requests == [("s3-pro-free", "Intro one\ntwo\nthree\nfour")]
+        assert len(played) == 1 and not app.prompt.value
+        await pilot.press("ctrl+g")
+        assert app.screen.editor.text == requests[0][1]
+        await pilot.press("escape")
+        assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_stop_during_compare_keeps_files_and_draft(studio, monkeypatch):
+    app, requests, played = studio
+    app.autoplay = False
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def slow_play(path, notify):
+        notify("Playing")
+        played.append(path)
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(app.output, "send", slow_play)
+    async with app.run_test() as pilot:
+        await submit(pilot, "First.")
+        await submit(pilot, "Second.")
+        app.fill("Draft never submitted.")
+        await pilot.press("ctrl+t", "space", "enter")
+        await asyncio.wait_for(started.wait(), 3)
+        assert app.active_card and app.active_card.route == "Playing"
+        await pilot.press("escape")
+        await asyncio.wait_for(stopped.wait(), 3)
+        await pilot.pause()
+        assert app.active_card is None and app.job is None
+        assert app.prompt.value == "Draft never submitted."
+        assert len(played) == 1
+        assert len(requests) == 2
+        assert len(recordings(app.session)) == 2
+
+
+@pytest.mark.asyncio
+async def test_multiline_or_library_shortcuts_cannot_unmask_key(studio):
+    app, requests, _ = studio
+    async with app.run_test() as pilot:
+        await submit(pilot, "/login")
+        app.fill("masked-test-key")
+        await pilot.press("ctrl+g", "ctrl+t", "ctrl+o", "ctrl+p")
+        assert not isinstance(app.screen, (Editor, Library))
+        assert not requests and not app.history and app.prompt.password
+        assert "masked-test-key" not in app.export_screenshot()
+        await pilot.press("escape")
+        assert not app.prompt.value and not app.prompt.password
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="requires optional ffmpeg")
+async def test_waveform_tracks_real_samples(tmp_path):
+    path = tmp_path / "sample.wav"
+    path.write_bytes(tone())
+    wave_data = await decode(path)
+    assert wave_data is not None
+    assert wave_data.seconds == pytest.approx(1.0, abs=0.001)
+    assert wave_data.columns(4) == pytest.approx([1, 0, 0.5, 0.5], abs=0.001)
+    assert len(wave_data.columns(200)) == 200
+    assert timestamp(61.57) == "1:01.5"
+    for width in [1, 13, 76, 108]:
+        text = waveform(wave_data, width, elapsed=0.5).plain
+        for line in text.splitlines():
+            assert len(line) == width and line[width // 2] == "┃"
+    path.write_bytes(b"not audio")
+    assert await decode(path) is None
+
+
+@pytest.mark.asyncio
+async def test_optional_decoder_missing_still_plays(studio, monkeypatch):
+    app, requests, played = studio
+
+    async def missing(*args, **kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", missing)
+    async with app.run_test() as pilot:
+        await submit(pilot, "A line.")
+        assert len(played) == 1 and app.session[played[0]].waveform is None
+        await pilot.press("ctrl+t", "enter")
+        await pilot.pause()
+        assert len(played) == 2 and len(requests) == 1
+        assert len(app.query(TakeCard)) == 1
+
+
+@pytest.mark.asyncio
+async def test_short_terminals_and_offline_library(studio, monkeypatch):
+    app, requests, played = studio
+    folder = Path("takes")
+    folder.mkdir()
+    for number in range(22):
+        (folder / f"take-{number:02}.mp3").write_bytes(b"audio")
+
+    async def peaks(path):
+        return Waveform(1.3, np.array([0.2, 0.45, 0.65, 0.9, 0.1]))
+
+    app.api.key = ""
+    monkeypatch.setattr(takes, "decode", peaks)
+    async with app.run_test() as pilot:
+        for width, height in [(32, 10), (48, 16), (80, 24), (112, 32)]:
+            await pilot.resize_terminal(width, height)
+            await pilot.press("ctrl+t", "end")
+            assert app.screen.index == 21 and app.take_count == 22
+            for selector in (
+                "#library-title",
+                "#library-keys",
+                "#recordings",
+                "#preview",
+            ):
+                widget = app.screen.query_one(selector)
+                assert widget.region.y >= 0 and widget.region.bottom <= height
+                assert widget.region.width > 0 and widget.region.height > 0
+            await pilot.press("escape", "ctrl+g")
+            assert app.screen.editor.region.height >= 1
+            assert app.screen.query_one("#editor-keys").region.bottom <= height
+            await pilot.press("escape")
+            await submit(pilot, "/play 2")
+            assert app.prompt.region.bottom <= height
+            assert (
+                app.query(TakeCard).last().region.bottom
+                <= app.query_one("#feed").region.bottom
+            )
+            assert played[-1].name == "take-20.mp3"
+        assert not requests
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [("s3", "s3-pro-free"), ("S3 Pro", "s3-pro"), ("Drama 3", "drama-3")],
+)
+def test_model_aliases_from_shell(name, expected, monkeypatch, tmp_path):
+    selected = []
+
+    async def speak(self, text, voice, model, rate, path):
+        selected.append(model)
+        return path
+
+    monkeypatch.setattr("fish_audio_cli.load_key", lambda: "")
+    monkeypatch.setattr(Fish, "speak", speak)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "fish-audio",
+            "say",
+            "line",
+            "--model",
+            name,
+            "--no-play",
+            "-o",
+            str(tmp_path / "clip.wav"),
+        ],
+    )
+    main()
+    assert selected == [expected]
+
+
+@pytest.mark.asyncio
+async def test_player_and_camera_share_one_playback(studio, monkeypatch):
+    from fish_audio_cli.scene import Cinema
+
+    app, requests, played = studio
+    app.autoplay = False
+    started = asyncio.Event()
+
+    async def wait_for_stop(path, notify):
+        played.append(path)
+        notify("Playing")
+        started.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(app.output, "send", wait_for_stop)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await submit(pilot, "Test clip.")
+        take = next(iter(app.session.values()))
+        take.waveform = Waveform(4, np.ones(400))
+        app.fill("My draft")
+        await pilot.press("ctrl+p")
+        await asyncio.wait_for(started.wait(), 2)
+        await pilot.press("f2")
+        await pilot.pause(0.15)
+        camera = app.screen
+        assert isinstance(camera, Cinema) and camera.bar.display
+        assert len(camera.view.levels) == 14
+        assert max(camera.view.levels) == 1
+        await pilot.press("escape")
+        assert app.active_card and app.prompt.value == "My draft"
+        await pilot.press("f2", "space", "ctrl+p")
+        await pilot.pause()
+        assert not app.screen.bar.display
+        assert app.job is None
+        await pilot.press("ctrl+p")
+        await pilot.pause(0.1)
+        assert app.screen.bar.display
+        assert len(requests) == 1 and len(played) == 2
+        await pilot.press("ctrl+p", "escape")
+        assert app.prompt.value == "My draft"
+
+
+@pytest.mark.asyncio
+async def test_partial_repeat_requires_deliberate_submit(studio):
+    app, requests, _ = studio
+    async with app.run_test() as pilot:
+        await submit(pilot, "/model s3 pro")
+        await submit(pilot, "Sample.")
+        await pilot.press("ctrl+o")
+        assert app.options[app.selected][0] == "/model s3-pro"
+        await pilot.press("escape")
+        await submit(pilot, "/ag")
+        assert app.prompt.value == "/again" and len(requests) == 1
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        assert requests == [("s3-pro", "Sample.")] * 2
+
+
+@pytest.mark.asyncio
+async def test_can_edit_while_playing_without_double_submission(studio, monkeypatch):
+    app, requests, _ = studio
+    on_air, done = asyncio.Event(), asyncio.Event()
+
+    async def wait_for_end(path, notify):
+        notify("Playing")
+        on_air.set()
+        await done.wait()
+
+    monkeypatch.setattr(app.output, "send", wait_for_end)
+    async with app.run_test() as pilot:
+        app.fill("First")
+        await pilot.press("enter")
+        await asyncio.wait_for(on_air.wait(), 3)
+        app.prompt.post_message(events.Paste("Second\nscript"))
+        await pilot.pause()
+        assert isinstance(app.screen, Editor)
+        await pilot.press("ctrl+s")
+        assert len(requests) == 1 and app.screen.editor.text == "Second\nscript"
+        done.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await app.workers.wait_for_complete()
+        assert [r[1] for r in requests] == ["First", "Second\nscript"]
+
+
+@pytest.mark.asyncio
+async def test_timeout_leaves_no_file_or_automatic_retry(tmp_path):
+    attempts = []
+
+    def timed_out(request):
+        attempts.append(request.headers["model"])
+        raise httpx.ReadTimeout("")
+
+    api = Fish("sample", httpx.MockTransport(timed_out))
+    with pytest.raises(ValueError, match="timed out on drama-3"):
+        await api.speak("Test", None, "drama-3", 1, tmp_path / "test.mp3")
+    assert attempts == ["drama-3"]
+    assert not list(tmp_path.iterdir())

@@ -1,59 +1,86 @@
-"""Terminal colors, compact whale mark and keyboard hints."""
+"""Rich text shared by the composer, recordings and command palette."""
+
+from functools import lru_cache
 
 from rich.text import Text
 
-from .ocean import LOWER, UPPER
+MINT = "#64f4d2"
+SKY = "#6ebfff"
+IRIS = "#bba5ff"
+ICE = "#edf5ff"
+MUTED = "#98adc9"
+SLATE = "#566f95"
+GOLD = "#ffd596"
+CORAL = "#ff9d91"
 
-MINT = "#71efd5"
-SKY = "#73c6ff"
-ICE = "#e3f2ff"
-MUTED = "#96aac4"
-GOLD = "#ffca87"
+# Left and right dot columns of a Braille cell, top to bottom.
+DOTS = ((1, 2, 4, 64), (8, 16, 32, 128))
+
+MODEL_NAMES = {
+    "s3-pro-free": "S3 Free",
+    "s3-pro": "S3 Pro",
+    "drama-3": "Drama 3",
+    "s2.1-pro-free": "S2.1 Free",
+    "s2.1-pro": "S2.1 Pro",
+    "s2-pro": "S2 Pro",
+    "s1": "S1",
+}
+
+
+def model_color(model: str) -> str:
+    if model == "drama-3":
+        return IRIS
+    return MINT if model.endswith("-free") else SKY
+
+
+@lru_cache(maxsize=256)
+def spectrum(step: int, brightness=1.0) -> str:
+    """Aqua through blue to violet, quantized for use over SSH."""
+    stops = ((90, 249, 209), (76, 192, 255), (180, 155, 255))
+    start = min(step // 16, 1)
+    distance = (step - start * 16) / 16
+    return "#" + "".join(
+        f"{round((a + distance * (b - a)) * brightness):02x}"
+        for a, b in zip(stops[start], stops[start + 1], strict=True)
+    )
+
+
+def cropped(text: str, width: int, style: str) -> Text:
+    line = Text(" ".join(text.split()), style=style)
+    line.truncate(max(0, width), overflow="ellipsis")
+    return line
+
+
+def sides(left: Text, right: Text, width: int) -> Text:
+    """Fit a status line using cell widths, including wide characters."""
+    width = max(1, width)
+    if right.cell_len + 3 > width:
+        right = Text()
+    left.truncate(width - right.cell_len - int(bool(right)), overflow="ellipsis")
+    left.pad_right(width - left.cell_len - right.cell_len)
+    return left.append_text(right)
 
 
 def small_logo() -> Text:
-    """A three-row version of the waveform for the session header."""
-    lines = [Text() for _ in range(3)]
-    for column in sorted({x for x, _, _ in UPPER}):
-        for row, line in enumerate(lines):
-            pixels = []
-            for y in (188 + row * 54, 215 + row * 54):
-                tone = next(
-                    (
-                        color
-                        for bars, color in ((UPPER, ICE), (LOWER, MUTED))
-                        for x, a, b in bars
-                        if x == column and a - 8 <= y <= b + 8
-                    ),
-                    None,
-                )
-                pixels.append(tone)
-            top, bottom = pixels
-            if top and bottom:
-                line.append("▀", style=f"{top} on {bottom}")
-            elif top or bottom:
-                line.append("▀" if top else "▄", style=top or bottom)
-            else:
-                line.append(" ")
-            line.append(" ")
-    lines[1].append("  Fish Audio", style=f"bold {ICE}")
-    return Text("\n").join(lines)
+    mark = Text()
+    for i, char in enumerate("⠙⠳⢸⢹⣸⣸⢸⢸⢻⢻⢻⢻⢹⠹"):
+        mark.append(char, style=f"bold {spectrum(round(i * 32 / 13))}")
+    return mark.append("  Fish Audio", style=f"bold {ICE}")
 
 
 def voice_settings(label: str, model: str, rate: float, fmt: str, width: int) -> Text:
-    gap = "  ·  " if width >= 54 else "  "
+    gap = "  ·  " if width >= 50 else "  "
     extra = Text.assemble(
-        (gap, MUTED),
-        (model, SKY),
-        (gap, MUTED),
+        (gap, SLATE),
+        (MODEL_NAMES[model], model_color(model)),
+        (gap, SLATE),
         (f"{rate:g}×", ICE),
-        (gap, MUTED),
+        (gap, SLATE),
         (fmt.upper(), ICE),
     )
     if label == "Default voice" and width - extra.cell_len < len(label):
         label = "Default" if width - extra.cell_len >= 7 else "Auto"
-    name = Text(label, style=f"bold {MINT}")
-    name.truncate(max(1, width - extra.cell_len), overflow="ellipsis")
+    name = cropped(label, max(1, width - extra.cell_len), f"bold {ICE}")
     name.append_text(extra)
     name.truncate(max(1, width), overflow="ellipsis")
     return name
@@ -63,8 +90,7 @@ def shortcuts(hints: list[tuple[str, str]], auth: Text, width: int) -> Text:
     result = Text()
     for key, action in hints:
         gap = "   " if result else ""
-        if result.cell_len + len(gap + key + " " + action) > width - auth.cell_len - 2:
-            continue
-        result.append(gap).append(key, style=ICE).append(" " + action, style=MUTED)
-    result.pad_right(max(0, width - result.cell_len - auth.cell_len))
-    return result.append_text(auth)
+        item = Text.assemble(gap, (key, ICE), (" " + action, MUTED))
+        if result.cell_len + item.cell_len + auth.cell_len + 2 <= width:
+            result.append_text(item)
+    return sides(result, auth, width)

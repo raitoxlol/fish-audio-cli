@@ -6,7 +6,7 @@ from pathlib import Path
 
 import httpx
 
-from .api import MODELS, Fish, destination, speed
+from .api import MODELS, Fish, destination, model_id, speed
 from .auth import load_key, login, logout
 
 
@@ -22,7 +22,13 @@ def main():
     say.add_argument("text", help="Script, or - for stdin")
     say.add_argument("-o", "--output", type=Path)
     say.add_argument("--voice")
-    say.add_argument("--model", choices=MODELS, default=MODELS[0])
+    say.add_argument(
+        "--model",
+        type=model_id,
+        choices=MODELS,
+        default=MODELS[0],
+        help="Speech model (s3 selects s3-pro-free)",
+    )
     say.add_argument("--speed", type=speed, default=1)
     say.add_argument(
         "--play",
