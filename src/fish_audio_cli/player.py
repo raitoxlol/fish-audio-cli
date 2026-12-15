@@ -81,10 +81,10 @@ def description(take: Take, width: int, badge="") -> Text:
         label.append(f" {badge} ", style=f"bold #0b1120 on {GOLD}").append("  ")
     if take.model:
         label.append(MODEL_NAMES[take.model], style=f"bold {model_color(take.model)}")
-        if width > 22:
+        if take.voice and width > 22:
             label.append("  ·  ", style=SLATE)
             label.append_text(cropped(take.voice, max(6, width - 30), ICE))
-        if width > 36:
+        if take.voice and width > 36:
             label.append(f"  ·  {take.rate:g}×", style=MUTED)
         label.append("  ·  ", style=SLATE)
     return label.append(take.format, style=MUTED)
@@ -107,6 +107,7 @@ class TakeCard(Static):
 
     def playing(self, route: str):
         self.started = monotonic()
+        self.generating = False
         self.route = route
         self.draw()
 
@@ -126,13 +127,13 @@ class TakeCard(Static):
         )
 
     def draw(self):
-        width = self.content_size.width
-        if not width:
-            return
         compact = self.app.compact
+        width = self.content_size.width or max(
+            1, self.app.dock_width - (3 if compact else 5)
+        )
         colors = self.app.look.colors
         take = self.take
-        wave = take.waveform
+        wave = None if self.generating else take.waveform
         active = self.generating or bool(self.route)
         elapsed = self.elapsed
         clock = Text()
@@ -147,7 +148,15 @@ class TakeCard(Static):
                 clock.append(timestamp(wave.seconds), style=ICE)
         title = description(take, width - clock.cell_len - 2, self.badge)
         lines = [sides(title, clock, width), cropped(take.title, width, f"bold {ICE}")]
-        if wave:
+        if self.generating:
+            # Reserve the same rows as the eventual waveform. A changing card
+            # height otherwise resizes the camera twice as autoplay starts.
+            if not compact:
+                lines.append(Text())
+            lines.append(meter(min(24, width), elapsed, colors))
+            if not compact:
+                lines.append(Text())
+        elif wave:
             lines.append(
                 waveform(
                     wave,
@@ -158,16 +167,11 @@ class TakeCard(Static):
                 )
             )
         if self.generating:
-            status = Text("Rendering  ", style=SKY)
-            status.append_text(meter(min(19, max(1, width - 12)), elapsed, colors))
+            status = Text("Rendering  ·  ", style=SKY).append(take.model, style=MUTED)
         elif self.route:
             status = Text(self.route, style=MINT)
         else:
             status = Text("✓  ", style=MINT).append(str(take.path), style=MUTED)
         status.truncate(width, overflow="ellipsis")
         lines.append(status)
-        self.update(
-            Text("\n").join(lines),
-            layout=not active
-            or self.size.height != len(lines) + (2 if wave and not compact else 0),
-        )
+        self.update(Text("\n").join(lines), layout=False)

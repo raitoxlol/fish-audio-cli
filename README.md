@@ -23,23 +23,29 @@ The shell and studio share the selection. Run `fish-audio voice` to see it or `f
 ## Compare two performances
 
 1. Type a line and press **Enter**. Use **Ctrl+G** for a longer script. Pasting multiple lines into the prompt opens the editor with the entire text. **Ctrl+S** generates speech, and **Esc** returns to your original draft.
-2. Press **Ctrl+O** to switch models without losing your draft. The list shows API IDs and credit use. Type `/again` to synthesize the previous script with the current settings. This makes a new API request.
+2. Press **Ctrl+O** to choose a model and **Enter** to save it. Press **Ctrl+R** in an empty prompt to recall the last script. Review the voice and model, then press **Enter** to generate a new take. For a multiline script, press **Ctrl+S** in the editor. You can also type `/again` to request a new take immediately. Both methods use the current settings.
 3. Press **Ctrl+T** to browse your audio. Use the arrows to highlight a recording, press **Space** to pin it as A, move to B and press **Enter** to play both. Press **E** to edit a script recorded in this session.
 4. For a quick comparison, `/compare` plays the last two takes, older first. Use `/compare 3 1` for any two entries by number. Playback and comparison reuse local files and do not need API credit.
 
-The browser reads `take-*` audio files from `./takes`, newest filename first. Model settings and script text stay in memory. Earlier sessions show filenames. The waveform uses peaks decoded from the saved file. The playhead estimates position from elapsed time, so a remote player may start slightly later.
+The browser reads `take-*` audio files from `./takes`, newest filename first. New filenames include the requested model ID, so the model label survives a restart. Script text, speaking rate and the voice used for each recording stay in memory. Earlier sessions show filenames. The waveform uses peaks decoded from the saved file. The playhead estimates position from elapsed time, so a remote player may start slightly later.
 
 ![Two takes in Fish Audio Studio](docs/comparison.png)
 
 ### Model names
 
-The [Fish Audio TTS API](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech) calls the free tier `s3-pro-free`. Both the studio and `fish-audio say --model` accept these names. Existing S1 and S2 models remain available.
+The composer shows the model for the **next** generation. Each take keeps the model it was recorded with, even if you open **Ctrl+O** during rendering or playback. **Ctrl+P** always replays the saved audio. Use **Ctrl+R** followed by **Enter** to hear the same line through a different model.
+
+The studio and `fish-audio say` share your saved model, including paid choices. Check it with `fish-audio model`, list the options with `fish-audio models`, or save a choice with `fish-audio model drama3`. To override it once use `fish-audio say "Hello" --model s3`. Restore the free default with `/model s3` or `fish-audio model s3`.
+
+Fish Audio describes [S3 Free and S3 Pro as two tiers of the same model](https://docs.fish.audio/developer-guide/getting-started/quickstart). The CLI sends the exact [TTS model header](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech) below and keeps the speaker ID separate. Failed requests never switch models or retry automatically. Existing S1 and S2 models remain available.
 
 | Studio | Input | API model |
 | --- | --- | --- |
 | S3 Free (default) | `s3` or `s3-pro-free` | `s3-pro-free` |
-| S3 Pro | `s3 pro` or `s3-pro` | `s3-pro` |
-| Drama 3 | `drama 3` or `drama-3` | `drama-3` |
+| S3 Pro | `s3 pro`, `s3pro` or `s3-pro` | `s3-pro` |
+| Drama 3 | `drama 3`, `drama3` or `drama-3` | `drama-3` |
+
+![The model picker shows the saved selection, each API model ID and credit use](docs/models.png)
 
 ## Playback over SSH
 
@@ -75,7 +81,7 @@ Press **F4** from the studio or the full-screen camera, or type `/theme`. Change
 
 To skip the editor, use `/theme sunset` or `/theme #fd8 #ff5685 #a8f`. The whale, water, logo and audio waveforms share the gradient. Switching to a preset keeps your last custom colors available through `/theme custom`. Use `/theme default` to reset the appearance.
 
-The studio stores the voice ID and name in `voice.json` and appearance in `whale.json` under `~/.config/fish-audio-cli/` or `$XDG_CONFIG_HOME/fish-audio-cli/`. These files contain no scripts or API keys.
+The studio stores the model ID in `model.json`, the voice ID and name in `voice.json` and appearance in `whale.json` under `~/.config/fish-audio-cli/` or `$XDG_CONFIG_HOME/fish-audio-cli/`. These files contain no scripts or API keys.
 
 ## Studio commands
 
@@ -86,7 +92,7 @@ Type `/` to browse commands. Use arrows to select, Tab to complete and Enter to 
 | `/voices River` or `/voices --mine` | Search up to eight results and choose with the arrow keys |
 | `/voice 2` | Remember a result by number. Also accepts a voice ID or `default` |
 | `/theme`, `/gradient` | Preview and save the whale's appearance |
-| `/model` | Choose the speech engine |
+| `/model`, `/model s3 pro` | Choose and save the speech engine for future takes |
 | `/speed 1.15` | Set speaking rate from 0.5 to 2 |
 | `/format wav` | Choose MP3, WAV or Opus |
 | `/takes`, `/play 2` | Browse recordings or play the second newest |
@@ -112,6 +118,7 @@ After sign-in, run these directly. For multiline scripts, use stdin. The output 
 ```sh
 fish-audio voices --mine
 fish-audio voice
+fish-audio models
 fish-audio say "Welcome back." --model s3 --speed 0.95
 fish-audio say - -o narration.wav --no-play < script.txt
 fish-audio play narration.wav

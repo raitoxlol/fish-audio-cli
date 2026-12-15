@@ -1,10 +1,11 @@
 """Command names, completions and descriptions shown in the studio."""
 
-from .api import FORMATS, MODELS, model_id
+from .api import FORMATS
+from .models import billing, model_choices
 from .preferences import Voice
 
 COMMANDS = {
-    "/model": "Switch speech model",
+    "/model": "Save a speech model for studio and say",
     "/voices": "Find voices by name or --mine",
     "/voice": "Remember a voice by number, ID or default",
     "/speed": "Speaking rate from 0.5 to 2",
@@ -26,9 +27,6 @@ COMMANDS = {
 }
 
 CHOICES = {
-    "/model": {
-        model: "Free" if model.endswith("-free") else "API credit" for model in MODELS
-    },
     "/format": dict(
         zip(
             FORMATS,
@@ -50,6 +48,8 @@ def completions(value, results):
     cmd, separator, arg = value.partition(" ")
     if not separator:
         return [(name, desc) for name, desc in COMMANDS.items() if name.startswith(cmd)]
+    if cmd == "/model":
+        return [(f"/model {model}", billing(model)) for model in model_choices(arg)]
     if cmd == "/voice":
         choices = {
             str(i): f"{title}  ·  {voice_id}"
@@ -58,9 +58,8 @@ def completions(value, results):
         choices["default"] = f"{Voice.name}  ·  Studio default"
     else:
         choices = CHOICES.get(cmd, {})
-    prefix = "-".join(arg.lower().split()) if cmd == "/model" else arg
     return [
         (cmd + " " + option, label)
         for option, label in choices.items()
-        if option.startswith(prefix) or (cmd == "/model" and option == model_id(arg))
+        if option.startswith(arg)
     ]

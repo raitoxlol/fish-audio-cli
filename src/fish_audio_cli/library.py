@@ -23,6 +23,12 @@ from .player import description, timestamp, waveform
 from .takes import Take
 
 
+def panel_width(width: int, compact: bool) -> int:
+    """Width inside the modal before the first layout event arrives."""
+    outer = min(100, width if compact else width * 96 // 100)
+    return max(1, outer - (4 if compact else 6))
+
+
 class Library(ModalScreen):
     def __init__(self, takes: list[Take]):
         super().__init__()
@@ -41,17 +47,17 @@ class Library(ModalScreen):
         self.select(0)
 
     def on_resize(self):
-        self.call_after_refresh(self.draw)
+        self.draw()
 
     @property
     def rows(self):
         return min(
-            len(self.takes), max(1, self.size.height - (7 if self.small else 16))
+            len(self.takes), max(1, self.app.size.height - (7 if self.small else 16))
         )
 
     @property
     def small(self):
-        return self.size.height < 20 or self.size.width < 60
+        return self.app.size.height < 20 or self.app.size.width < 60
 
     def select(self, index):
         self.index = index % len(self.takes)
@@ -66,9 +72,7 @@ class Library(ModalScreen):
 
     def draw(self):
         self.set_class(self.small, "compact")
-        width = self.query_one("#recordings").content_size.width
-        if width < 1:
-            return
+        width = panel_width(self.app.size.width, self.small)
         self.query_one("#library-title").update(
             sides(
                 Text("Takes", style=f"bold {ICE}"),
@@ -202,14 +206,15 @@ class Editor(ModalScreen):
         self.draw()
 
     def on_resize(self):
-        self.call_after_refresh(self.draw)
+        self.draw()
 
     def on_text_area_changed(self):
         self.draw()
 
     def draw(self):
-        self.set_class(self.size.height < 16 or self.size.width < 46, "compact")
-        width = self.query_one("#editor-title").content_size.width
+        compact = self.app.size.height < 16 or self.app.size.width < 46
+        self.set_class(compact, "compact")
+        width = panel_width(self.app.size.width, compact)
         name = Text("Script  ", style=f"bold {ICE}").append(
             MODEL_NAMES[self.model], style=model_color(self.model)
         )

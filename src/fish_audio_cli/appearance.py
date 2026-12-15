@@ -66,21 +66,22 @@ class Appearance(ModalScreen):
     def on_mount(self):
         self.view.elapsed = self.home.elapsed
         self.view.paused = self.home.paused
-        self.draw()
+        self.on_resize()
 
     def on_resize(self):
-        self.set_class(self.size.height < 21 or self.size.width < 58, "compact")
-        self.set_class(21 <= self.size.height < 28, "short")
-        self.call_after_refresh(self.draw)
+        width, height = self.app.size
+        self.set_class(height < 21 or width < 58, "compact")
+        self.set_class(21 <= height < 28, "short")
+        self.draw()
 
     def draw(self, error=""):
         look = self.look
         self.view.look = look
         self.view.draw()
         strip = self.query_one("#palette-strip", Static)
-        width = strip.content_size.width
-        if width < 1:
-            return
+        stage = min(self.app.size.width, 110)
+        compact = self.has_class("compact")
+        width = max(1, stage - (2 if compact else 10))
         narrow = width < 46
         self.query_one("#style-header").update(
             Text("Whale style", style=f"bold {ICE}")
@@ -141,7 +142,7 @@ class Appearance(ModalScreen):
             )
         self.query_one("#switches").update(switches)
         footer = self.query_one("#style-keys", Static)
-        footer.update(shortcuts(hints, right, footer.content_size.width))
+        footer.update(shortcuts(hints, right, stage - (2 if compact else 6)))
 
     def edit_colors(self):
         self.before_edit = self.look

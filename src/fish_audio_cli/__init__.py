@@ -6,9 +6,10 @@ from pathlib import Path
 
 import httpx
 
-from .api import MODELS, Fish, destination, model_id, speed
+from .api import Fish, destination, speed
 from .auth import load_key, login, logout
-from .preferences import Voice
+from .models import MODEL_NAMES, MODELS, billing, model_id
+from .preferences import SpeechModel, Voice
 
 
 def main():
@@ -27,8 +28,7 @@ def main():
         "--model",
         type=model_id,
         choices=MODELS,
-        default=MODELS[0],
-        help="Speech model (s3 selects s3-pro-free)",
+        help="Override the saved speech model for one take (s3 selects s3-pro-free)",
     )
     say.add_argument("--speed", type=speed, default=1)
     say.add_argument(
@@ -44,6 +44,11 @@ def main():
         "voice", help="Show or save the voice shared with the studio"
     )
     voice.add_argument("id", nargs="?", help="Voice ID or default for Hannah")
+    model = sub.add_parser(
+        "model", help="Show or save the model for the studio and say"
+    )
+    model.add_argument("name", nargs="*", help="Model ID or name, e.g. s3 pro")
+    sub.add_parser("models", help="List speech models and the saved choice")
     voices = sub.add_parser("voices", help="Find voices")
     voices.add_argument("query", nargs="?", default="")
     voices.add_argument("--mine", action="store_true")
@@ -51,7 +56,8 @@ def main():
         "file", type=Path
     )
     args = parser.parse_args()
-    api = Fish("" if args.command in ("login", "logout", "voice") else load_key())
+    offline = args.command in ("login", "logout", "voice", "model", "models", "play")
+    api = Fish("" if offline else load_key())
     if not args.command:
         from .studio import Studio
 
@@ -78,13 +84,14 @@ def main():
             asyncio.run(play_once(args.file))
         elif args.command == "say":
             text = sys.stdin.read() if args.text == "-" else args.text
+            selected = args.model or SpeechModel.load().id
             path = asyncio.run(
                 api.speak(
                     text,
                     (Voice.from_id(args.voice) if args.voice else Voice.load()).id,
-                    args.model,
+                    selected,
                     args.speed,
-                    args.output or destination("mp3"),
+                    args.output or destination("mp3", selected),
                 )
             )
             print(path, flush=True)
@@ -92,6 +99,17 @@ def main():
                 from .playback import play_once
 
                 asyncio.run(play_once(path))
+        elif args.command in ("model", "models"):
+            if args.command == "model" and args.name:
+                selected = model_id(" ".join(args.name))
+                SpeechModel(selected).save()
+            else:
+                selected = SpeechModel.load().id
+            for identifier in MODELS if args.command == "models" else (selected,):
+                mark = "✓" if identifier == selected else " "
+                print(
+                    f"{mark} {MODEL_NAMES[identifier]:12}  {identifier:16}  {billing(identifier)}"
+                )
         elif args.command == "voice":
             if args.id:
                 choice = Voice.from_id(args.id)

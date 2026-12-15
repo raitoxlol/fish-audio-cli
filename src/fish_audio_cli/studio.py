@@ -13,7 +13,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, Static
 from textual.worker import Worker
 
-from .api import FORMATS, MODELS, destination, model_id, speed
+from .api import FORMATS, destination, speed
 from .appearance import Appearance, custom_look
 from .auth import login, logout
 from .brand import (
@@ -34,9 +34,10 @@ from .brand import (
 )
 from .commands import CHOICES, COMMANDS, completions
 from .library import Editor, Library
+from .models import DEFAULT_MODEL, MODELS, model_id
 from .playback import Output
 from .player import TakeCard
-from .preferences import DEFAULT_LOOK, Voice, WhaleStyle
+from .preferences import DEFAULT_LOOK, SpeechModel, Voice, WhaleStyle
 from .scene import Cinema, WhaleView
 from .takes import Take, recordings
 
@@ -45,12 +46,25 @@ PLACEHOLDER = "What should we say?"
 
 class Prompt(Input):
     async def _on_key(self, event: events.Key):
-        if event.key in ("up", "down", "tab"):
-            event.stop()
-            event.prevent_default()
-            self.app.navigate(event.key)
+        # Keep the picker shortcut and its navigation on one event queue.
+        # When a terminal batches keys, app-level bindings run after the
+        # focused input has already handled the following arrow or Enter.
+        key = event.key
+        if key == "ctrl+o":
+            self.app.action_models()
+        elif key == "ctrl+r":
+            self.app.action_retake()
+        elif key in ("up", "down", "tab"):
+            self.app.navigate(key)
+        elif self.app.picking_model and key == "enter":
+            self.app.submit()
+        elif self.app.picking_model and key == "escape":
+            self.app.action_cancel()
         else:
             await super()._on_key(event)
+            return
+        event.stop()
+        event.prevent_default()
 
     def _on_paste(self, event: events.Paste):
         # Input only takes the first line. Hand off full paragraphs to TextArea.
@@ -80,6 +94,7 @@ class Studio(App):
         ("ctrl+t", "takes", "Takes"),
         ("ctrl+g", "editor", "Script editor"),
         ("ctrl+o", "models", "Models"),
+        ("ctrl+r", "retake", "Recall script"),
         ("ctrl+q", "quit", "Quit"),
         ("pageup", "older", "Older"),
         ("pagedown", "newer", "Newer"),
@@ -90,8 +105,12 @@ class Studio(App):
         self.api = api
         self.autoplay = True
         self.output = Output()
-        self.model = MODELS[0]
         self.startup_warnings = []
+        try:
+            self.model = SpeechModel.load().id
+        except (ValueError, OSError) as exc:
+            self.model = DEFAULT_MODEL
+            self.startup_warnings.append(f"{exc} Using {MODEL_NAMES[self.model]}.")
         try:
             saved = Voice.load()
         except (ValueError, OSError) as exc:
@@ -110,6 +129,7 @@ class Studio(App):
         self.index = 0
         self.draft = ""
         self.model_draft = ""
+        self.menu_value = None
         self.options = []
         self.selected = 0
         self.job = None
@@ -246,10 +266,13 @@ class Studio(App):
             command = self.prompt.value.startswith("/")
             if self.prompt.value and not command and width > 78:
                 hint.append(f"{len(self.prompt.value)} chars   ", style=MUTED)
-            hint.append(
-                "↵ Choose" if command else "↵ Generate",
-                style=SKY if self.prompt.value else MUTED,
-            )
+            if self.picking_model:
+                hint.append("↵ Save model", style=SKY)
+            else:
+                hint.append(
+                    "↵ Choose" if command else "↵ Generate",
+                    style=SKY if self.prompt.value else MUTED,
+                )
         self.workbench.query_one("#enter-hint", Static).update(hint)
         if secret:
             settings = Text("fish.audio/app/api-keys", style=GOLD)
@@ -293,24 +316,27 @@ class Studio(App):
             sides(brand, takes, width - (0 if self.compact else 2))
         )
         right = Text()
-        if self.job or secret:
+        if (self.job and not self.picking_model) or secret:
             hints = [("esc", "cancel")]
             if self.active_card:
-                hints.append(("f2", "whale"))
+                hints += [("f2", "whale"), ("ctrl+o", "next model")]
         elif self.options:
             hints = [
                 ("↑↓", "select"),
-                ("enter", "choose"),
+                ("enter", "save" if self.picking_model else "choose"),
                 ("tab", "complete"),
                 ("esc", "close"),
             ]
+            if self.picking_model and width > 82:
+                right.append("Studio + say    ", style=MUTED)
             right.append(f"{self.selected + 1}/{len(self.options)}", style=MUTED)
         else:
-            hints = [("/", "commands")]
+            hints = [("/", "commands"), ("ctrl+o", "model")]
             if self.workbench.has_class("session"):
+                if self.script and not self.prompt.value:
+                    hints.append(("ctrl+r", "retake"))
                 hints += [
                     ("ctrl+p", "replay"),
-                    ("ctrl+o", "model"),
                     ("ctrl+g", "edit"),
                     ("f4", "style"),
                 ]
@@ -344,8 +370,15 @@ class Studio(App):
         self.present(Static(Text(message, style=color), classes="notice"))
 
     @on(Input.Changed, "Prompt")
+    def sync_menu(self):
+        # A terminal may deliver Ctrl+O, ↓ and Enter in one read. Reconcile
+        # before handling keys and ignore a delayed Changed for the same text.
+        if self.prompt.value != self.menu_value:
+            self.menu()
+
     def menu(self):
         value = self.prompt.value
+        self.menu_value = None if self.prompt.password else value
         self.selected = 0
         self.options = []
         if self.index < len(self.history) and value != self.history[self.index]:
@@ -356,24 +389,27 @@ class Studio(App):
             and self.index == len(self.history)
         ):
             self.options = completions(value, self.results)
-            if value == "/model ":
+            if self.picking_model and not value.partition(" ")[2].strip():
                 self.selected = MODELS.index(self.model)
         self.draw_menu()
 
     def draw_menu(self):
         palette = self.workbench.query_one("#palette", Static)
         palette.display = bool(self.options)
+        palette.border_title = "Speech model" if self.picking_model else "Commands"
         rows = min(
-            7, max(1, self.size.height - (7 if self.compact else 15)), len(self.options)
+            3 if self.picking_model else 7,
+            max(1, self.size.height - (7 if self.compact else 15)),
+            len(self.options),
         )
         space = self.size.height - (4 if self.compact else 10)
-        if rows:
-            space -= rows + (0 if self.compact else 2)
         logo = self.workbench.query_one("#logo")
         logo.display = not self.workbench.has_class("session")
         logo.styles.height = max(1, min(space, 31))
         start = min(max(0, self.selected - rows // 2), len(self.options) - rows)
-        width = self.dock_width - (1 if self.compact else 3)
+        if self.picking_model:
+            start = max(0, self.selected - rows + 1)
+        width = self.dock_width - (1 if self.compact else 4)
         lines = []
         for i in range(start, start + rows):
             cmd, desc = self.options[i]
@@ -386,15 +422,19 @@ class Studio(App):
                 )
                 if width > 46:
                     line.append(f"{model:20}", style=MUTED)
-                line.append(desc, style=ICE if selected else MUTED)
                 if model == self.model:
-                    line.append("   ✓", style=MINT)
+                    line.append("✓ Saved" if width > 55 else "✓", style=MINT)
+                line = sides(
+                    line,
+                    Text(desc, style=GOLD if desc == "API credit" else MINT),
+                    width,
+                )
             else:
                 line.append(f"{cmd:18}", style=f"bold {MINT}" if selected else ICE)
                 line.append_text(cropped(desc, width, ICE if selected else MUTED))
             line.truncate(max(1, width), overflow="ellipsis", pad=True)
             if selected:
-                line.stylize("on #1e3850")
+                line.stylize("on #244562")
             lines.append(line)
         palette.update(Text("\n").join(lines))
         self.status()
@@ -402,6 +442,7 @@ class Studio(App):
     def navigate(self, key):
         if self.prompt.password:
             return
+        self.sync_menu()
         if self.options:
             if key == "tab":
                 command = self.options[self.selected][0]
@@ -432,7 +473,7 @@ class Studio(App):
         self.workbench.query_one("#feed").scroll_page_down()
 
     def action_cancel(self):
-        if self.job:
+        if self.job and not self.picking_model:
             self.job.cancel()
         else:
             self.fill(self.model_draft)
@@ -440,7 +481,7 @@ class Studio(App):
             self.prompt.password = False
             self.prompt.placeholder = PLACEHOLDER
             self.index = len(self.history)
-            self.status()
+            self.menu()
 
     def action_replay(self):
         if self.active_card and self.active_card.route:
@@ -448,10 +489,45 @@ class Studio(App):
         elif self.ready or (isinstance(self.screen, Cinema) and not self.job):
             self.start("/play")
 
+    @property
+    def picking_model(self):
+        return not self.prompt.password and self.prompt.value.startswith("/model ")
+
     def action_models(self):
-        if self.ready and not self.prompt.value.startswith("/"):
+        if self.picking_model:
+            self.action_cancel()
+        elif (
+            self.screen is self.workbench
+            and not self.prompt.password
+            and (self.ready or self.active_card)
+            and not self.prompt.value.startswith("/")
+        ):
             self.model_draft = self.prompt.value
             self.fill("/model ")
+            self.menu()
+
+    def action_retake(self):
+        """Restore the last script for a new generation with the current model."""
+        if not self.ready or self.prompt.value or not self.script:
+            return
+        if "\n" in self.script or self.script.startswith("/"):
+            self.edit(self.script)
+        else:
+            self.fill(self.script)
+
+    def choose_model(self, name):
+        try:
+            choice = SpeechModel(model_id(name))
+            choice.save()
+        except (ValueError, OSError) as exc:
+            self.notify(
+                f"{exc} Still using {MODEL_NAMES[self.model]}.",
+                severity="error",
+                markup=False,
+            )
+            return
+        self.model = choice.id
+        self.status()
 
     def saved_takes(self):
         takes = recordings(self.session)
@@ -492,7 +568,7 @@ class Studio(App):
 
     @on(Input.Submitted, "Prompt")
     def submit(self):
-        if self.job:
+        if self.job and not self.picking_model:
             return
         line = self.prompt.value.strip()
         if not line:
@@ -504,8 +580,10 @@ class Studio(App):
             self.action_cancel()
             self.start("/login", key=line)
             return
+        self.sync_menu()
         if self.options and (
             self.selected
+            or self.picking_model
             or self.prompt.value.endswith(" ")
             or (line not in COMMANDS and " " not in line)
         ):
@@ -517,6 +595,8 @@ class Studio(App):
         self.fill(self.model_draft)
         self.model_draft = ""
         self.index = len(self.history)
+        if self.options:
+            self.menu()
         if line == "/whale":
             self.action_whale()
             return
@@ -532,7 +612,7 @@ class Studio(App):
         if line.split(maxsplit=1)[0] == "/login":
             self.log_line("Type /login alone, then enter the key in the masked prompt.")
             return
-        if line in CHOICES or line == "/voice":
+        if line in CHOICES or line in ("/voice", "/model"):
             self.fill(line + " ")
             return
         if line == "/takes":
@@ -543,7 +623,10 @@ class Studio(App):
             return
         self.history.append(line)
         self.index = len(self.history)
-        self.start(line)
+        if line.startswith("/model "):
+            self.choose_model(line.partition(" ")[2])
+        else:
+            self.start(line)
 
     def start(self, line, *, key=None, queue=None, literal=False):
         self.job = self.run_worker(
@@ -589,48 +672,49 @@ class Studio(App):
         if event.worker is self.job and self.job.is_finished:
             self.job = None
             self.workbench.query_one("#activity").display = False
-            self.menu()
+            # Don't reset an arrow selection as the previous clip finishes.
+            if self.picking_model:
+                self.draw_menu()
+            else:
+                self.menu()
 
     async def generate(self, text: str):
         self.script = text
-        take = Take(destination(self.fmt), text, self.model, self.label, self.rate)
+        take = Take(
+            destination(self.fmt, self.model), text, self.model, self.label, self.rate
+        )
         card = TakeCard(take, generating=True)
         self.present(card)
-        self.active_card = card
-        self.status()
-        self.timer.resume()
-        try:
-            take.path = await self.api.speak(
-                text, self.voice, self.model, self.rate, take.path
-            )
-            self.session[take.path] = take
-            self.take_count += 1
-        finally:
-            self.timer.pause()
-            self.active_card = None
-            if take.path not in self.session:
-                await card.remove()
-        card.generating = False
-        card.draw()
-        await take.analyze()
-        card.draw()
-        self.workbench.query_one("#feed").scroll_end(animate=False)
-        if self.autoplay:
-            await self.play_take(card)
+        await self.run_card(card)
 
-    async def play_take(self, card):
+    async def run_card(self, card):
+        """Keep one card active through synthesis, decoding and playback."""
+        take = card.take
         self.active_card = card
         self.status()
         self.timer.resume()
         try:
-            await self.output.send(card.take.path, card.playing)
+            if card.generating:
+                take.path = await self.api.speak(
+                    take.text, self.voice, take.model, take.rate, take.path
+                )
+                self.session[take.path] = take
+                self.take_count += 1
+                self.status()
+                await take.analyze()
+                if not self.autoplay:
+                    return
+            await self.output.send(take.path, card.playing)
         finally:
             self.timer.pause()
             self.active_card = None
             self.monitor.levels = ()
             if isinstance(self.screen, Cinema):
                 self.screen.track(None)
-            card.playing("")
+            if card.generating and take.path not in self.session:
+                await card.remove()
+            else:
+                card.playing("")
 
     async def audition(self, takes):
         feed = self.workbench.query_one("#feed", VerticalScroll)
@@ -642,13 +726,13 @@ class Studio(App):
             and last.take.path == takes[0].path
         ):
             feed.scroll_end(animate=False)
-            await self.play_take(last)
+            await self.run_card(last)
             return
         for index, take in enumerate(takes):
             await take.analyze()
             card = TakeCard(take, badge="AB"[index] if len(takes) == 2 else "")
             self.present(card)
-            await self.play_take(card)
+            await self.run_card(card)
 
     async def dispatch(self, line):
         cmd, _, arg = line.partition(" ")
@@ -695,11 +779,6 @@ class Studio(App):
             choice.save()
             self.voice, self.label = choice.id, choice.name
             self.log_line("Voice saved  ·  " + self.label, MINT)
-        elif cmd == "/model" and model_id(arg) in MODELS:
-            self.model = model_id(arg)
-            self.log_line(
-                "Model  ·  " + MODEL_NAMES[self.model], model_color(self.model)
-            )
         elif cmd == "/format" and arg in FORMATS:
             self.fmt = arg
             self.log_line("Format  ·  " + self.fmt.upper(), MINT)

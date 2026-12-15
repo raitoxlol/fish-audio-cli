@@ -7,24 +7,10 @@ from pathlib import Path
 
 import httpx
 
+from .models import MODELS, model_id
 from .preferences import Voice
 
-MODELS = (
-    "s3-pro-free",
-    "s3-pro",
-    "drama-3",
-    "s2.1-pro-free",
-    "s2.1-pro",
-    "s2-pro",
-    "s1",
-)
 FORMATS = ("mp3", "wav", "opus")
-
-
-def model_id(value: str) -> str:
-    """Resolve friendly names without sending an unknown ID to the API."""
-    name = "-".join(value.lower().split())
-    return {"s3": "s3-pro-free", "s3-free": "s3-pro-free"}.get(name, name)
 
 
 def speed(value):
@@ -34,8 +20,11 @@ def speed(value):
     return number
 
 
-def destination(fmt):
-    return Path("takes") / datetime.now().strftime(f"take-%Y%m%d-%H%M%S-%f.{fmt}")
+def destination(fmt, model):
+    if model not in MODELS:
+        raise ValueError("Unknown speech model.")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    return Path("takes") / f"take-{stamp}-{model}.{fmt}"
 
 
 class Fish:
@@ -107,6 +96,7 @@ class Fish:
             return response.json()["text"]
 
     async def speak(self, text, voice, model, rate, path):
+        model = model_id(model)
         fmt = path.suffix[1:].lower()
         if fmt not in FORMATS or model not in MODELS or not text.strip():
             raise ValueError("Check text, model and output extension (mp3, wav, opus).")

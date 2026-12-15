@@ -16,7 +16,7 @@ Screen {
 }
 #mast, #feed { display: none; }
 Cinema WhaleView { width: 100%; height: 1fr; }
-#soundtrack { display: none; width: 90%; max-width: 120; height: auto; margin: 1 0; }
+#soundtrack { display: none; width: 90%; max-width: 120; height: 4; margin: 1 0; }
 #monitor { width: 100%; height: 1fr; max-height: 24; }
 .session #logo { display: none; }
 .session #mast {
@@ -42,7 +42,7 @@ Cinema WhaleView { width: 100%; height: 1fr; }
     margin-top: 1;
 }
 TakeCard {
-    height: auto;
+    height: 8;
     margin-top: 1;
     padding: 1 2;
     background: #111d32;
@@ -79,10 +79,13 @@ Prompt>.input--cursor { background: #64f4d2; color: #0b1120; }
 #settings { height: 1; padding-left: 3; }
 #keys { height: 2; padding: 1 1 0 1; }
 #palette {
+    overlay: screen;
+    offset: 0 -100%;
     height: auto;
-    background: #111b2f;
-    padding: 1;
-    border-left: thick #5172a3;
+    background: #13243b;
+    padding: 0 1;
+    border: round #497a92;
+    border-title-color: #acdafe;
 }
 #activity { height: 1; margin-left: 1; color: #6ebfff; }
 .session #dock { margin: 1 2; }
@@ -92,9 +95,9 @@ Prompt>.input--cursor { background: #64f4d2; color: #0b1120; }
 .compact #settings { padding: 0; margin-top: 1; }
 .compact #keys { height: 1; padding: 0; }
 .compact #dock, .compact #feed, .compact #mast { margin: 0 1; }
-.compact #palette { padding: 0; }
+.compact #palette { padding: 0; border: none; border-left: thick #5172a3; }
 .compact #logo { margin: 0; }
-.compact TakeCard { margin-top: 0; padding: 0 1; }
+.compact TakeCard { height: 4; margin-top: 0; padding: 0 1; }
 .compact #feed .notice { padding: 0 1; margin: 0; }
 Library, Editor { background: #070c18 85%; }
 #browser, #editor {

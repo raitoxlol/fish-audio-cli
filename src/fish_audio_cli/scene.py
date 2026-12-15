@@ -15,7 +15,8 @@ from textual.strip import Strip
 from textual.widget import Widget
 from textual.widgets import Static
 
-from .brand import DOTS, ICE, MINT, MUTED, cropped, sides, spectrum
+from .brand import DOTS, ICE, MINT, MUTED, cropped, model_color, sides, spectrum
+from .models import MODEL_NAMES
 from .ocean import ORBIT_SECONDS
 from .pixels import logo_pixels
 from .player import timestamp, waveform
@@ -164,6 +165,7 @@ class WhaleView(Widget):
         self.tilt = 0.0
         self.paused = False
         self.lines = []
+        self.frame_size = None
 
     def on_mount(self):
         self.paused = self.app.animation_level != "full"
@@ -198,6 +200,12 @@ class WhaleView(Widget):
         self.draw()
 
     def draw(self):
+        # Draw at paint time, once Textual knows the final layout. Resize events
+        # can arrive after the first paint of a newly pushed screen.
+        self.frame_size = None
+        self.refresh()
+
+    def build_frame(self):
         width, height = self.size
         if not width or not height:
             return
@@ -229,9 +237,11 @@ class WhaleView(Widget):
                 vertical="middle",
             )
         )
-        self.refresh()
+        self.frame_size = self.size
 
     def render_line(self, y):
+        if self.frame_size != self.size:
+            self.build_frame()
         if y < len(self.lines):
             return self.lines[y]
         return Strip.blank(self.size.width, CANVAS)
@@ -252,6 +262,10 @@ class Cinema(ModalScreen):
 
     def on_mount(self):
         self.view.match_camera(self.home)
+        self.track(self.app.active_card)
+
+    def on_resize(self):
+        self.track(self.app.active_card)
 
     def track(self, card):
         bar = self.bar
@@ -260,11 +274,11 @@ class Cinema(ModalScreen):
         if playing != self.view.playing:
             self.view.playing = playing
             self.view.draw()
-        bar.display = playing and self.size.height >= 14
+        bar.display = playing and self.app.size.height >= 14
         if not bar.display:
             return
         take = card.take
-        width = max(1, bar.content_size.width)
+        width = min(120, max(1, self.app.size.width * 9 // 10))
         elapsed = card.elapsed
         wave = take.waveform
         length = f" / {timestamp(wave.seconds)}" if wave else ""
@@ -272,7 +286,12 @@ class Cinema(ModalScreen):
             timestamp(min(elapsed, wave.seconds) if wave else elapsed) + length,
             style=MINT,
         )
-        label = cropped("▶ " + take.title, width, ICE)
+        label = Text("▶ ", style=MINT)
+        if take.model:
+            label.append(
+                MODEL_NAMES[take.model] + "  ", style=f"bold {model_color(take.model)}"
+            )
+        label.append_text(cropped(take.title, width, ICE))
         content = sides(label, clock, width)
         if wave:
             content.append("\n").append_text(

@@ -453,7 +453,7 @@ async def test_same_voice_through_repeats_model_switches_and_restart(
     second.autoplay = False
     second.fmt = "wav"
     async with second.run_test() as pilot:
-        assert second.voice == "studio-voice"
+        assert second.voice == "studio-voice" and second.model == "drama-3"
         await submit(pilot, "Three.")
         await submit(pilot, "/voice default")
         assert Voice.load() == Voice()
@@ -464,8 +464,8 @@ async def test_same_voice_through_repeats_model_switches_and_restart(
         ("s3-pro-free", "studio-voice"),
         ("s3-pro", "studio-voice"),
         ("drama-3", "studio-voice"),
-        ("s3-pro-free", "studio-voice"),
-        ("s3-pro-free", Voice.id),
+        ("drama-3", "studio-voice"),
+        ("drama-3", Voice.id),
     ]
 
 
@@ -545,3 +545,112 @@ async def test_whale_editor_sizes_and_shortcuts(studio):
             assert not editor.hexes.has_focus
         await pilot.press("escape")
         assert app.screen is app.workbench
+
+
+@pytest.mark.asyncio
+async def test_exact_model_names_and_retake_shortcut(studio):
+    app, requests, played = studio
+    async with app.run_test(size=(80, 24)) as pilot:
+        await submit(pilot, "/model s3 pro ")
+        assert app.model == "s3-pro"
+        assert app.query_one("#logo").display
+        await submit(pilot, "Keep the voice.")
+        await submit(pilot, "/model drama3")
+        assert app.model == "drama-3"
+        await submit(pilot, "/model unlisted")
+        assert app.model == "drama-3"
+        await pilot.press("ctrl+p")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert len(requests) == 1 and played[0] == played[1]
+        await pilot.press("ctrl+r")
+        assert app.prompt.value == "Keep the voice." and len(requests) == 1
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        assert requests == [(name, "Keep the voice.") for name in ("s3-pro", "drama-3")]
+        assert app.session[played[-1]].model == "drama-3"
+        app.fill("Do not replace this.")
+        await pilot.press("ctrl+r")
+        assert app.prompt.value == "Do not replace this."
+
+
+@pytest.mark.asyncio
+async def test_picker_during_render_and_playback_keeps_active_take_stable(
+    studio, monkeypatch
+):
+    app, requests, _ = studio
+    rendering, send_audio = asyncio.Event(), asyncio.Event()
+    playing, finish = asyncio.Event(), asyncio.Event()
+    original = app.api.speak
+
+    async def delayed(*args):
+        rendering.set()
+        await send_audio.wait()
+        return await original(*args)
+
+    async def hold(path, notify):
+        notify("Playing")
+        playing.set()
+        await finish.wait()
+
+    monkeypatch.setattr(app.api, "speak", delayed)
+    monkeypatch.setattr(app.output, "send", hold)
+    async with app.run_test(size=(116, 31)) as pilot:
+        app.fill("First take")
+        await pilot.press("enter")
+        await asyncio.wait_for(rendering.wait(), 3)
+        await pilot.pause()
+        card = app.active_card
+        original_geometry = (app.monitor.region, card.region)
+        assert card.generating and "Rendering" in card.content.plain
+        app.fill("Next draft")
+        await pilot.press("ctrl+o", "down")
+        assert app.options[app.selected][0] == "/model s3-pro"
+        assert (app.monitor.region, card.region) == original_geometry
+        await pilot.press("enter")
+        assert app.model == "s3-pro" and app.prompt.value == "Next draft"
+        send_audio.set()
+        await asyncio.wait_for(playing.wait(), 3)
+        await pilot.pause()
+        assert "Playing" in card.content.plain and card.take.model == "s3-pro-free"
+        assert (app.monitor.region, card.region) == original_geometry
+        await pilot.press("ctrl+o", "down", "escape")
+        assert app.model == "s3-pro" and app.active_card is card
+        await pilot.press("ctrl+o", "down")
+        finish.set()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app.options[app.selected][0] == "/model drama-3"
+        await pilot.press("enter")
+        assert app.model == "drama-3" and app.prompt.value == "Next draft"
+        await submit(pilot, app.prompt.value)
+        assert requests == [("s3-pro-free", "First take"), ("drama-3", "Next draft")]
+
+
+@pytest.mark.asyncio
+async def test_batched_picker_keys_stay_in_order(studio):
+    app, requests, _ = studio
+    async with app.run_test() as pilot:
+        app.fill("An untouched draft.")
+        await pilot.pause()
+        # No pilot.press() pauses here. A PTY may supply the whole shortcut
+        # sequence before the first key can bubble up to app-level bindings.
+        for arrows, expected in [
+            (["down"], "s3-pro"),
+            (["down"], "drama-3"),
+            (["up", "up"], "s3-pro-free"),
+            (["down", "down"], "drama-3"),
+            (["up"], "s3-pro"),
+        ]:
+            for key in ("ctrl+o", *arrows, "enter"):
+                app.prompt.post_message(events.Key(key, None))
+            await pilot.pause()
+            assert app.model == expected
+            assert app.prompt.value == "An untouched draft."
+            assert not app.options and not requests
+        app.prompt.post_message(events.Key("ctrl+o", None))
+        app.prompt.post_message(events.Key("down", None))
+        await pilot.pause()
+        assert app.options[app.selected][0] == "/model drama-3"
+        await pilot.press("escape")
+        assert app.model == "s3-pro" and app.prompt.value == "An untouched draft."

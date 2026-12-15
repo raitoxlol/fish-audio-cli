@@ -4,6 +4,7 @@ from functools import lru_cache
 
 from rich.text import Text
 
+from .models import MODEL_NAMES
 from .preferences import PALETTES
 
 MINT = "#64f4d2"
@@ -17,16 +18,6 @@ CORAL = "#ff9d91"
 
 # Left and right dot columns of a Braille cell, top to bottom.
 DOTS = ((1, 2, 4, 64), (8, 16, 32, 128))
-
-MODEL_NAMES = {
-    "s3-pro-free": "S3 Free",
-    "s3-pro": "S3 Pro",
-    "drama-3": "Drama 3",
-    "s2.1-pro-free": "S2.1 Free",
-    "s2.1-pro": "S2.1 Pro",
-    "s2-pro": "S2 Pro",
-    "s1": "S1",
-}
 
 
 def model_color(model: str) -> str:

@@ -1,4 +1,4 @@
-"""Local, account-independent voice and whale preferences. Never store the API key."""
+"""Local speech and whale preferences. Never store the API key."""
 
 import json
 import os
@@ -6,6 +6,8 @@ import re
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+from .models import DEFAULT_MODEL, MODELS
 
 
 def config_dir() -> Path:
@@ -35,6 +37,22 @@ def _load(name, kind):
         return None
     except (ValueError, TypeError) as exc:
         raise ValueError(f"Invalid settings in {path}.") from exc
+
+
+@dataclass(frozen=True)
+class SpeechModel:
+    id: str = DEFAULT_MODEL
+
+    def __post_init__(self):
+        if self.id not in MODELS:
+            raise ValueError("Unknown model. Choose one with /model.")
+
+    @classmethod
+    def load(cls):
+        return _load("model.json", cls) or cls()
+
+    def save(self):
+        _save("model.json", self)
 
 
 @dataclass(frozen=True)
